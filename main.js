@@ -6,14 +6,18 @@ const { platformId, profile, helperBuildHint } = require('./lib/platform');
 const _errLog = path.join(os.tmpdir(), 'dsd_main_error.log');
 process.on('uncaughtException', (e) => { try { fsErr.appendFileSync(_errLog, 'UNCAUGHT ' + ((e && e.stack) || e) + '\n'); } catch (_) {} console.error(e); });
 process.on('unhandledRejection', (e) => { try { fsErr.appendFileSync(_errLog, 'UNHANDLED ' + ((e && e.stack) || e) + '\n'); } catch (_) {} console.error(e); });
-const { app, BrowserWindow, ipcMain, screen, shell, systemPreferences, Tray, Menu, nativeImage, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, shell, systemPreferences, Tray, Menu, nativeImage, dialog, globalShortcut } = require('electron');
 const fs = require('fs');
 const { NativeHelper } = require('./lib/native');
 const { GlowWindow } = require('./lib/glowWindow');
 const { AnnotationWindow } = require('./lib/annotationWindow');
-const { VoiceService, voiceModelManifest, checkVoiceModels, voiceModelDirs, defaultAsrProvider, migrateWindowsAsrProvider, unsupportedAsrProviderMessage } = require('./lib/voice');
+const { VoiceService, voiceModelManifest, checkVoiceModels, voiceModelDirs, defaultAsrProvider, migrateWindowsAsrProvider, migrateWindowsVoiceOptIn, voiceEnabledNow, unsupportedAsrProviderMessage } = require('./lib/voice');
 const { buildHotwords, HOTWORD_LIMIT } = require('./lib/hotwords');
 const { Agent, DEFAULT_TASK_PROMPT } = require('./lib/agent');
+const { OperatorControl } = require('./lib/operator-control');
+const { createControlBridge } = require('./lib/control-bridge');
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
 
 const IND = 180;
 
@@ -29,7 +33,11 @@ const DEFAULT_CFG = {
   planMaxTokens: 1600,
   temperature: 0,
   mock: false,
-  voiceEnabled: true,
+  voiceEnabled: process.platform !== 'win32',
+  voiceOptInMigratedWin: false,
+  hotkeyBar: 'CommandOrControl+Alt+Space',
+  hotkeyStop: 'CommandOrControl+Alt+Esc',
+  controlPort: 0,
   // 语音识别：qwen3mlx=本地 Qwen3-ASR-0.6B（MLX，macOS 默认）；deepseek=云端 DeepSeek ASR（/v1/tools/asr）；sensevoice=本地 ONNX SenseVoice（Windows 检测到模型时默认）
   asrProvider: process.platform === 'win32' ? 'deepseek' : 'qwen3mlx',
   asrProviderMigratedWin: false,
@@ -75,8 +83,10 @@ function privacyPaneUrl(which) {
 
 let cfg = Object.assign({}, DEFAULT_CFG);
 let asrMigrationWarning = '';
-let helper, agent, glow, annotation, voice, tray;
-let settingsWin = null, indicatorWin = null, permWin = null;
+let helper, agent, glow, annotation, voice, tray, operator, controlBridge = null;
+let settingsWin = null, indicatorWin = null, permWin = null, operatorWin = null;
+let hotkeyWarnings = [];
+let isQuitting = false;
 let lastVoiceState = { state: 'starting', message: '语音加载中…' };
 
 // 独立模型包：解压到“文档/DSDiveXMODLE/”生成 文档/DSDiveXMODLE/models/...；启动前检测该位置
@@ -127,6 +137,10 @@ function loadCfg() {
     const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
     const rawObj = raw && typeof raw === 'object' ? raw : {};
     cfg = Object.assign({}, DEFAULT_CFG, rawObj);
+    if (process.platform === 'win32') {
+      const voiceMig = migrateWindowsVoiceOptIn(cfg, rawObj, process.platform);
+      if (voiceMig.changed) changed = true;
+    }
     // migrate old defaults: 25 -> 50 steps, 48 -> >=192 output tokens, 6 -> 24 history window
     if (Number(cfg.maxSteps) === 25) { cfg.maxSteps = 50; changed = true; }
     if (Number(cfg.maxTokens) < 160) { cfg.maxTokens = 192; changed = true; }
@@ -157,7 +171,7 @@ function loadCfg() {
     if (cfg.asrProvider !== normProvider) { cfg.asrProvider = normProvider; changed = true; }
   } catch (_) {
     cfg = Object.assign({}, DEFAULT_CFG);
-    if (process.platform === 'win32') cfg.asrProvider = defaultAsrProvider(winAsrOpts);
+    if (process.platform === 'win32') { cfg.asrProvider = defaultAsrProvider(winAsrOpts); cfg.voiceEnabled = false; cfg.voiceOptInMigratedWin = true; changed = true; }
   }
   if (changed) {
     try { fs.mkdirSync(path.dirname(p), { recursive: true }); } catch (_) {}
@@ -167,6 +181,7 @@ function loadCfg() {
 }
 function saveCfg(patch) {
   const prevAsr = asrSnapshot();
+  const wasVoiceEnabled = voiceEnabledNow(cfg);
   const allowed = Object.keys(DEFAULT_CFG);
   const next = Object.assign({}, cfg);
   for (const k of allowed) {
@@ -182,7 +197,12 @@ function saveCfg(patch) {
   const t = Number(next.temperature);
   next.temperature = Number.isFinite(t) ? t : 0;
   next.mock = !!next.mock;
-  next.voiceEnabled = next.voiceEnabled !== false;
+  next.voiceEnabled = process.platform === 'win32' ? next.voiceEnabled === true : next.voiceEnabled !== false;
+  next.voiceOptInMigratedWin = process.platform === 'win32' ? true : !!next.voiceOptInMigratedWin;
+  next.hotkeyBar = String(next.hotkeyBar == null ? '' : next.hotkeyBar).trim().slice(0, 80) || DEFAULT_CFG.hotkeyBar;
+  next.hotkeyStop = String(next.hotkeyStop == null ? '' : next.hotkeyStop).trim().slice(0, 80) || DEFAULT_CFG.hotkeyStop;
+  const cp = Number(next.controlPort);
+  next.controlPort = Number.isFinite(cp) && cp >= 0 && cp <= 65535 ? Math.round(cp) : 0;
   next.permsOnboarded = !!next.permsOnboarded;
   next.taskPrompt = String(next.taskPrompt == null ? '' : next.taskPrompt).slice(0, 500);
   next.asrProvider = normAsrProvider(next.asrProvider);
@@ -199,12 +219,24 @@ function saveCfg(patch) {
   } catch (e) { console.error('save config failed', e); }
   if (agent) agent.updateConfig(cfg);
   broadcast('config', publicCfg());
-  // ASR 引擎 / Key / URL 变化：自动重启语音进程使配置生效
-  if (asrSnapshot() !== prevAsr && voice && cfg.voiceEnabled !== false && !process.env.DSD_NO_VOICE) {
+  // ASR 引擎 / Key / URL 变化：自动重启语音进程使配置生效；Windows 默认关闭语音，显式启用时再启动
+  const voiceOn = voiceEnabledNow(cfg);
+  if (asrSnapshot() !== prevAsr && voice && voiceOn) {
     if (voiceRestartTimer) clearTimeout(voiceRestartTimer);
     try { voice.stop(); } catch (_) {}
     voiceRestartTimer = setTimeout(() => { voiceRestartTimer = null; startVoice(0); }, 1000);
     console.log('[voice] 配置变化，已重启语音监听');
+  } else if (voice && voiceOn && !wasVoiceEnabled) {
+    if (voiceRestartTimer) clearTimeout(voiceRestartTimer);
+    try { voice.stop(); } catch (_) {}
+    voiceRestartTimer = setTimeout(() => { voiceRestartTimer = null; startVoice(0); }, 300);
+    console.log('[voice] 已启用语音，启动监听');
+  } else if (voice && !voiceOn && wasVoiceEnabled) {
+    if (voiceRestartTimer) { clearTimeout(voiceRestartTimer); voiceRestartTimer = null; }
+    try { voice.stop(); } catch (_) {}
+    lastVoiceState = { state: 'off', message: '语音已关闭' };
+    broadcast('voice', lastVoiceState);
+    console.log('[voice] 已关闭语音监听');
   }
   return publicCfg();
 }
@@ -249,7 +281,7 @@ async function collectHotwords(c, opts = {}) {
 }
 
 async function startVoice(muteMs) {
-  if (!voice || cfg.voiceEnabled === false) return;
+  if (!voice || !voiceEnabledNow(cfg)) return;
   const seq = ++voiceStartSeq;
   let asr;
   try { asr = JSON.parse(asrSnapshot()); } catch (_) { asr = { provider: 'qwen3mlx', baseUrl: 'https://api.deepseek.com', apiKey: '' }; }
@@ -286,9 +318,75 @@ async function startVoice(muteMs) {
 }
 
 function broadcast(channel, payload) {
-  for (const w of [settingsWin, indicatorWin]) {
+  for (const w of [settingsWin, indicatorWin, operatorWin]) {
     if (w && !w.isDestroyed()) w.webContents.send(channel, payload);
   }
+}
+
+function operatorStatus() {
+  const s = operator ? operator.status() : { ok: false, active: false, running: false, state: 'idle', message: '未就绪', step: 0, maxSteps: 0 };
+  return Object.assign({}, s, { warnings: hotkeyWarnings.slice() });
+}
+
+function createOperatorWindow() {
+  if (operatorWin && !operatorWin.isDestroyed()) return operatorWin;
+  let b = { x: 0, y: 0, width: 1280, height: 800 };
+  try { b = screen.getPrimaryDisplay().workArea; } catch (_) {}
+  const W = 460, H = 300;
+  operatorWin = new BrowserWindow({
+    width: W, height: H, x: Math.round(b.x + (b.width - W) / 2), y: Math.round(b.y + 60),
+    title: 'DSDiveX · 操作栏', frame: false, resizable: false, minimizable: false, maximizable: false, fullscreenable: false,
+    alwaysOnTop: true, skipTaskbar: false, show: false,
+    backgroundColor: '#0a1020',
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
+  });
+  try { operatorWin.setAlwaysOnTop(true, 'floating'); } catch (_) { try { operatorWin.setAlwaysOnTop(true); } catch (_) {} }
+  operatorWin.loadFile(path.join(__dirname, 'src', 'operator.html'));
+  operatorWin.on('close', (e) => { if (!isQuitting) { e.preventDefault(); operatorWin.hide(); } });
+  operatorWin.on('closed', () => { operatorWin = null; });
+  return operatorWin;
+}
+
+function showOperatorWindow() {
+  const w = createOperatorWindow();
+  try { w.show(); w.focus(); } catch (_) {}
+  try { w.webContents.send('operator-status', operatorStatus()); } catch (_) {}
+}
+
+function hideOperatorWindow() {
+  if (operatorWin && !operatorWin.isDestroyed()) { try { operatorWin.hide(); } catch (_) {} }
+}
+
+function toggleOperatorWindow() {
+  if (!operatorWin || operatorWin.isDestroyed() || !operatorWin.isVisible()) showOperatorWindow();
+  else hideOperatorWindow();
+}
+
+function registerGlobalHotkeys() {
+  hotkeyWarnings = [];
+  if (!globalShortcut || typeof globalShortcut.register !== 'function') return hotkeyWarnings;
+  const defs = [
+    { key: 'hotkeyBar', label: '打开操作栏', fallback: DEFAULT_CFG.hotkeyBar, handler: () => showOperatorWindow() },
+    { key: 'hotkeyStop', label: '停止当前运行', fallback: DEFAULT_CFG.hotkeyStop, handler: () => { if (operator) operator.stop('hotkey'); else if (agent) agent.stop(); } },
+  ];
+  for (const d of defs) {
+    const accel = String(cfg[d.key] || '').trim() || d.fallback;
+    try {
+      const ok = globalShortcut.register(accel, d.handler);
+      if (!ok) {
+        const msg = `热键注册失败：${accel}（${d.label}）可能已被其他程序占用`;
+        hotkeyWarnings.push(msg);
+        console.warn('[hotkey] ' + msg);
+        try { if (agent && agent.log) agent.log(msg, 'warn'); } catch (_) {}
+      } else console.log(`[hotkey] ${d.label}: ${accel}`);
+    } catch (e) {
+      const msg = `热键注册失败：${accel}（${d.label}）：${(e && e.message) || e}`;
+      hotkeyWarnings.push(msg);
+      console.warn('[hotkey] ' + msg);
+      try { if (agent && agent.log) agent.log(msg, 'warn'); } catch (_) {}
+    }
+  }
+  return hotkeyWarnings;
 }
 
 function openSettingsWindow() {
@@ -337,6 +435,9 @@ function trayIconCandidates(platform) {
 
 function buildTrayMenu() {
   return Menu.buildFromTemplate([
+    { label: '打开操作栏…', click: () => showOperatorWindow() },
+    { label: '停止当前运行', click: () => { if (operator) operator.stop('tray'); else if (agent) agent.stop(); } },
+    { type: 'separator' },
     { label: '打开设置…', click: () => openSettingsWindow() },
     { label: '权限检查…', click: () => openPermissionsWindow(true) },
     { type: 'separator' },
@@ -357,8 +458,9 @@ function createTray() {
     tray = new Tray(img);
     const iconMissing = !img || img.isEmpty();
     if (iconMissing) { try { tray.setTitle('D'); } catch (_) {} }
-    tray.setToolTip(iconMissing ? 'DSDiveX（无图标文件）' : 'DSDiveX · 语音监听中');
+    tray.setToolTip(iconMissing ? 'DSDiveX（无图标文件）' : 'DSDiveX · 操作员就绪');
     tray.setContextMenu(buildTrayMenu());
+    try { tray.on('click', () => showOperatorWindow()); } catch (_) {}
   } catch (e) { console.error('tray create failed', e); }
 }
 
@@ -474,6 +576,9 @@ function setupIpc() {
       status: agent ? agent.statusObj : { state: 'idle', message: '待机' },
       running: agent ? agent.running : false,
       interjections: agent ? agent.interjections.slice() : [],
+      operator: operatorStatus(),
+      warnings: hotkeyWarnings.slice(),
+      control: controlBridge ? { url: controlBridge.url, host: controlBridge.host, port: controlBridge.port, discoveryPath: controlBridge.discoveryPath } : null,
       voice: lastVoiceState,
       modelsDir: mc.dir,
       modelsOk: mc.ok,
@@ -491,17 +596,43 @@ function setupIpc() {
     };
   });
   ipcMain.handle('interject', (_e, text) => {
-    if (!agent) return { ok: false, count: 0 };
-    return agent.addInterjection(text);
+    if (!operator) return { ok: false, count: 0, error: 'not ready' };
+    const r = operator.interject(text, 'ui');
+    return r.ok ? r : { ok: false, count: 0, error: r.error, code: r.code };
   });
   ipcMain.handle('run:start', async () => {
-    if (!agent) return { ok: false, error: 'not ready' };
-    if (agent.running) return { ok: false, error: '正在运行中' };
+    if (!operator || !agent) return { ok: false, error: 'not ready' };
     agent.updateConfig(cfg);
-    agent.run();
-    return { ok: true, started: true };
+    const r = operator.start({ source: 'ui' });
+    if (!r.ok) return { ok: false, error: r.code === 'busy' ? '正在运行中' : r.error, code: r.code };
+    return { ok: true, started: true, runId: r.runId };
   });
-  ipcMain.handle('run:stop', () => { if (agent) agent.stop(); return { ok: true }; });
+  ipcMain.handle('run:stop', () => {
+    if (operator) return operator.stop('ui');
+    if (agent) agent.stop();
+    return { ok: true };
+  });
+  ipcMain.handle('operator:status', () => operatorStatus());
+  ipcMain.handle('operator:start', async (_e, payload) => {
+    if (!operator || !agent) return { ok: false, error: 'not ready' };
+    agent.updateConfig(cfg);
+    const p = payload && typeof payload === 'object' ? payload : { goal: payload };
+    const r = operator.start({ goal: p.goal, source: 'operator' });
+    if (r.ok && operatorWin && !operatorWin.isDestroyed()) {
+      setTimeout(() => { try { operatorWin.blur(); } catch (_) {} }, 0);
+    }
+    return r;
+  });
+  ipcMain.handle('operator:interject', (_e, text) => {
+    if (!operator) return { ok: false, error: 'not ready' };
+    return operator.interject(text, 'operator');
+  });
+  ipcMain.handle('operator:stop', () => {
+    if (!operator) return { ok: false, error: 'not ready' };
+    return operator.stop('operator');
+  });
+  ipcMain.handle('operator:toggle', () => { toggleOperatorWindow(); return { ok: true }; });
+  ipcMain.on('operator:hide', () => hideOperatorWindow());
   ipcMain.handle('perm:get', async () => {
     const p = await getAllPerms();
     if (p.platform === 'windows') {
@@ -534,10 +665,13 @@ function setupIpc() {
 }
 
 app.whenReady().then(async () => {
+  if (!gotSingleInstanceLock) return;
   loadCfg();
-  // 软件启动前检测指定位置的独立模型包（userData/models）
+  // 软件启动前检测指定位置的独立模型包（userData/models）；语音关闭时不检查模型
   const providerStart = normAsrProvider(cfg.asrProvider);
-  if (providerStart === 'qwen3mlx' || providerStart === 'sensevoice') {
+  if (!voiceEnabledNow(cfg)) {
+    lastVoiceState = { state: 'off', message: '语音默认关闭（可在设置中启用）' };
+  } else if (providerStart === 'qwen3mlx' || providerStart === 'sensevoice') {
     const mcStart = checkLocalModels(providerStart);
     if (mcStart.ok) {
       console.log(`[models] 启动前检测：已在 ${mcStart.dir} 找到本地语音模型（${providerStart}）`);
@@ -558,7 +692,8 @@ app.whenReady().then(async () => {
     if (ev && ev.event === 'double_esc') {
       if (agent && agent.running) {
         agent.log('检测到双击 Esc，强制终止运行', 'warn');
-        agent.stop();
+        if (operator) operator.stop('double-esc');
+        else agent.stop();
       }
     } else if (ev && ev.event === 'esc_tap_unavailable') {
       console.error('[main] global Esc tap unavailable (Accessibility permission?)');
@@ -569,6 +704,7 @@ app.whenReady().then(async () => {
     cfg, helper, logDir: path.join(app.getPath('userData'), 'runs'),
     excludePid: process.pid, excludeOwners,
   });
+  operator = new OperatorControl({ getAgent: () => agent });
   if (asrMigrationWarning) { try { agent.log(asrMigrationWarning, 'warn'); asrMigrationWarning = ''; } catch (_) {} }
 
   annotation = new AnnotationWindow({ log: (m) => console.log('[annotation]', m) });
@@ -579,6 +715,7 @@ app.whenReady().then(async () => {
   glow.show();
 
   agent.on('status', (s) => broadcast('status', s));
+  operator.on('status', () => broadcast('operator-status', operatorStatus()));
   agent.on('log', (l) => broadcast('log', l));
   agent.on('interjection', (i) => broadcast('interjection', i));
   agent.on('step', (d) => broadcast('step', d));
@@ -598,18 +735,40 @@ app.whenReady().then(async () => {
       broadcast('voice', { state: 'listening', lastText: t });
       if (process.env.DSD_VOICE_DRYRUN) { console.log('[voice] dry-run 识别结果：' + t); return; }
       try { agent.log(`[语音] ${t}`, 'user'); } catch (_) {}
-      Promise.resolve(agent.submitUserInput(t, { source: 'voice', meta })).catch((e) => console.error('voice submit failed', e));
+      if (operator) {
+        Promise.resolve(operator.submit(t, { source: 'voice', meta })).then((r) => {
+          if (!r || r.ok === false) console.error('voice submit failed', r && r.error || 'unknown');
+        }).catch((e) => console.error('voice submit failed', e));
+      } else {
+        Promise.resolve(agent.submitUserInput(t, { source: 'voice', meta })).catch((e) => console.error('voice submit failed', e));
+      }
     },
   });
 
   setupIpc();
   createIndicatorWindow();
+  createOperatorWindow();
   createTray();
+  registerGlobalHotkeys();
   ensureDock();
+  try {
+    const discoveryPath = path.join(app.getPath('userData'), 'control.json');
+    controlBridge = createControlBridge({
+      control: operator,
+      discoveryPath,
+      port: Number(cfg.controlPort) || 0,
+      log: (m) => console.log('[control] ' + m),
+    });
+    await controlBridge.start();
+    console.log('[control] bridge listening on ' + controlBridge.url + ' (discovery: ' + discoveryPath + ')');
+  } catch (e) {
+    console.error('[control] bridge failed', e);
+    try { if (agent) agent.log('控制桥启动失败：' + ((e && e.message) || e), 'error'); } catch (_) {}
+  }
 
   onboardPermissions().catch((e) => console.error('[perms] onboard failed', e));
 
-  if (cfg.voiceEnabled !== false && !process.env.DSD_NO_VOICE) {
+  if (voiceEnabledNow(cfg)) {
     (async () => {
       try { await askMediaAccess('microphone'); } catch (_) {}
       // 启动音播放期间不监听麦克风：把剩余时长交给语音 worker 延后开流，避免录到启动音自我触发
@@ -637,9 +796,19 @@ app.whenReady().then(async () => {
     setTimeout(async () => {
       if (process.env.DSD_AUTOSTART === 'mock') saveCfg({ mock: true });
       if (process.env.DSD_TEST_INTERJECT) {
-        setTimeout(() => { agent.addInterjection('测试插话：先检查一下封签再确认'); }, 700);
+        setTimeout(() => {
+          if (operator) operator.interject('测试插话：先检查一下封签再确认', 'test');
+          else agent.addInterjection('测试插话：先检查一下封签再确认');
+        }, 700);
       }
-      await agent.run();
+      const autoGoal = String(cfg.taskPrompt || '').trim() || DEFAULT_TASK_PROMPT;
+      if (operator) {
+        const r = operator.start({ goal: autoGoal, source: 'autostart' });
+        if (!r.ok) console.error('[autostart] start failed:', r.error);
+        else { try { await operator.waitForIdle({ timeoutMs: 10 * 60 * 1000, pollMs: 200 }); } catch (e) { console.error('[autostart] wait failed:', e && e.message || e); } }
+      } else {
+        await agent.run();
+      }
       if (process.env.DSD_EXIT_AFTER) setTimeout(() => app.quit(), 500);
     }, 1800);
   }
@@ -648,16 +817,21 @@ app.whenReady().then(async () => {
   console.error('startup failed', e);
 });
 
+app.on('second-instance', () => { try { showOperatorWindow(); } catch (_) {} });
 app.on('window-all-closed', () => {
   if (!indicatorWin) app.quit();
 });
-app.on('activate', () => { ensureDock(); openSettingsWindow(); });
+app.on('activate', () => { ensureDock(); showOperatorWindow(); });
 app.on('before-quit', () => {
+  isQuitting = true;
+  try { if (globalShortcut && globalShortcut.unregisterAll) globalShortcut.unregisterAll(); } catch (_) {}
+  try { if (controlBridge) controlBridge.close(); } catch (_) {}
   try { if (voice) voice.stop(); } catch (_) {}
   try { if (agent) agent.stop(); } catch (_) {}
   try { if (annotation) annotation.destroy(); } catch (_) {}
   try { if (glow) glow.destroy(true); } catch (_) {}
   try { if (helper) helper.stop(); } catch (_) {}
   try { if (permWin && !permWin.isDestroyed()) permWin.destroy(); } catch (_) {}
+  try { if (operatorWin && !operatorWin.isDestroyed()) operatorWin.destroy(); } catch (_) {}
   try { if (tray) tray.destroy(); } catch (_) {}
 });

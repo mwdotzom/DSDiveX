@@ -133,3 +133,55 @@ test('preload exposes the APIs used by the permissions and settings pages', () =
     assert.ok(src.includes(api), 'preload missing ' + api);
   }
 });
+
+test('Phase 2 operator control wiring is present in main, preload, settings and tray', () => {
+  const main = read('main.js');
+  assert.ok(main.includes("require('./lib/operator-control')"));
+  assert.ok(main.includes("require('./lib/control-bridge')"));
+  assert.ok(main.includes('app.requestSingleInstanceLock()'));
+  assert.ok(main.includes("loadFile(path.join(__dirname, 'src', 'operator.html'))"));
+  assert.ok(main.includes('globalShortcut.register(accel, d.handler)'));
+  assert.ok(main.includes('hotkeyBar') && main.includes('hotkeyStop'));
+  assert.ok(main.includes('打开操作栏…'));
+  assert.ok(main.includes('停止当前运行'));
+  assert.ok(main.includes('createControlBridge({'));
+  assert.ok(main.includes("ipcMain.handle('operator:start'"));
+  assert.ok(main.includes("ipcMain.on('operator:hide'"));
+  assert.ok(main.includes('if (!gotSingleInstanceLock) return;'));
+  assert.ok(main.includes('voiceEnabledNow(cfg)'), 'main must pass cfg to voiceEnabledNow');
+  assert.ok(!/voiceEnabledNow\(\s*\)/.test(main), 'main must not call voiceEnabledNow without cfg');
+
+  const preload = read('preload.js');
+  for (const api of ['status:', 'start:', 'interject:', 'stop:', 'hide:', 'toggle:', 'onStatus:']) {
+    assert.ok(preload.includes(api), 'preload operator API missing ' + api);
+  }
+
+  const settings = read('src/settings.html');
+  assert.ok(settings.includes('id="voiceEnabled"'));
+  assert.ok(settings.includes("voiceEnabled: $('voiceEnabled').checked"));
+  assert.ok(settings.includes('Windows 默认关闭'));
+});
+
+test('build/DSDiveX.ico is a valid Windows icon container', () => {
+  const ico = fs.readFileSync(path.join(ROOT, 'build/DSDiveX.ico'));
+  assert.strictEqual(ico.readUInt16LE(0), 0, 'reserved');
+  assert.strictEqual(ico.readUInt16LE(2), 1, 'type icon');
+  const count = ico.readUInt16LE(4);
+  assert.ok(count >= 1 && count <= 16, 'icon count: ' + count);
+  for (let i = 0; i < count; i++) {
+    const off = 6 + i * 16;
+    const size = ico.readUInt32LE(off + 8);
+    const imageOff = ico.readUInt32LE(off + 12);
+    assert.ok(size > 0 && imageOff + size <= ico.length, 'icon entry bounds');
+    const sig = ico.subarray(imageOff, imageOff + 4).toString('hex');
+    assert.ok(sig === '89504e47' || ico.readUInt32LE(imageOff) === 40, 'icon entry should be PNG or DIB');
+  }
+});
+
+test('SOP and operator docs cover Phase 2 triggers and harness commands', () => {
+  const sop = read('SOP.md');
+  assert.ok(sop.includes('Ctrl+Alt+Space') && sop.includes('Ctrl+Alt+Esc'));
+  assert.ok(sop.includes('scripts/ctl.mjs'));
+  assert.ok(sop.includes('axtree'));
+  assert.ok(fs.existsSync(path.join(ROOT, 'docs/operator-control.md')));
+});

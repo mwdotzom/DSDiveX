@@ -340,14 +340,16 @@ worker 发 `final` → `VoiceService.onFinal` → `agent.submitUserInput()`：
 | `settleMs` | 100 | 每张截图前统一延迟（0–1000ms） |
 | `maxTokens` / `planMaxTokens` | 192 / 1600 | 执行 / 规划输出上限 |
 | `temperature` | 0 | |
-| `voiceEnabled` | true | |
+| `voiceEnabled` | macOS true；Windows false（首次安装/升级后默认关闭语音，可在设置中勾选启用或设 `DSD_VOICE=1`） | Windows 语音需显式启用 |
 | `asrProvider` | macOS `qwen3mlx`；Windows `sensevoice`（检测到本地 SenseVoice 模型时）或 `deepseek` | 可选 `qwen3mlx`（仅 macOS MLX）/ `sensevoice`（本地 ONNX）/ `deepseek`（云端） |
 | `asrBaseUrl` / `asrApiKey` | `''` | 留空沿用主配置（仅云端） |
 | `hotwordsEnabled` / `hotwordsIncludeApps` / `hotwordsExtra` | true / true / `''` | 热词 |
+| `hotkeyBar` / `hotkeyStop` | `CommandOrControl+Alt+Space` / `CommandOrControl+Alt+Esc` | 打开操作栏 / 停止当前运行 |
+| `controlPort` | 0 | 本机控制桥端口；0 = 系统分配，发现文件在 `%APPDATA%\dsdivex-mac\control.json` |
 | `permsOnboarded` | false | 首次权限引导标记 |
 | `mock` | false | 模拟模式（不调模型） |
 
-配置变更时：若 ASR 相关字段变化，会在 1s 后**自动重启语音进程**。
+配置变更时：若 ASR 相关字段变化，会在 1s 后**自动重启语音进程**；Windows 上勾选启用/关闭语音也会立即启停 worker。
 
 ---
 
@@ -563,8 +565,11 @@ npm start
 - 语音默认：Windows 检测到 `models\sensevoice\model.int8.onnx` 与 `models\sensevoice\tokens.txt` 时使用本地 ONNX SenseVoice，否则使用**云端 DeepSeek ASR**（需在设置里填写 API Key）。本地模型目录可用 `DSD_VOICE_MODELS` 指定；Windows 不支持 MLX（`qwen3mlx`），旧配置会一次性迁移并输出警告，手工指定 `qwen3mlx` 时启动报错并列出本地 ONNX 与云端两个选项。
 - 配置与运行日志写入 Electron userData（`%APPDATA%\dsdivex-mac\` 下的 `config.json` 与 `runs/`）；启动错误日志写入系统临时目录 `dsd_main_error.log`。
 - 权限：Windows 权限检查窗显示麦克风隐私与管理员提升状态，按钮打开 `ms-settings:privacy`；托盘图标优先加载 `build\DSDiveX.ico` / `build\icon.ico`，缺失时退回文字标签。
-- 日常使用步骤、无麦克风启动方式和已知限制见 [SOP.md](SOP.md)。
-- 第一版延后：UI Automation 控件树与操作、开始菜单搜索、快捷设置面板、窗口平铺/排列、BitBlt 回退与原始抓屏、安装包/签名、内置模型与首次下载、Windows CI 与完整 DPI 矩阵。
+- Phase 2 操作方式：`Ctrl+Alt+Space` 打开操作栏，`Ctrl+Alt+Esc` 停止当前运行；操作栏输入目标按 Enter 开始/运行中插话。无麦克风或脚本调用可用 `node scripts/ctl.mjs start|interject|stop|status|wait`（见 `docs/operator-control.md` 和 [SOP.md](SOP.md)）。
+- Windows UI Automation：helper 提供 `axtree` / `axact`（`press`/`set`/`focus`），agent 在能力握手通过时优先按控件名操作，控件树稀疏或失败时退回截图坐标；详见 `docs/windows-helper.md`。
+- Windows 语音默认关闭（可在设置中勾选“启用持续语音监听”或设 `DSD_VOICE=1`）；关闭时不启动 worker、不要求模型文件。托盘图标使用 `build\DSDiveX.ico`。
+- 日常使用步骤、无麦克风启动方式和已知限制见 [SOP.md](SOP.md)；Phase 2 控制面细节见 `docs/operator-control.md`。
+- 仍延后：开始菜单搜索、快捷设置面板、窗口平铺/排列、BitBlt 回退与原始抓屏、安装包/签名、内置模型与首次下载、Windows CI 与完整 DPI 矩阵。UI Automation 仅覆盖前台窗口树与 `press`/`set`/`focus`，不含后台窗口树和浏览器 DOM。
 
 ---
 

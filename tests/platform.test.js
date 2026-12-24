@@ -18,13 +18,14 @@ test('macOS profile keeps the original prompt and window controls', () => {
   assert.strictEqual(c.staticPart, g.splitEmpty.staticPart);
 });
 
-test('Windows profile describes Windows controls and contains no macOS-only controls', () => {
+test('Windows profile describes Windows controls and exposes UI Automation tools by default', () => {
   const r = execRules(1024, 640, 100, { platform: 'win32' });
-  for (const must of ['Windows 窗口操作', '右上角', '最小化', '最大化', 'ctrl+a', 'win fill', 'win close', 'win minimize']) {
+  for (const must of ['Windows 窗口操作', '右上角', '最小化', '最大化', 'ctrl+a', 'win fill', 'win close', 'win minimize',
+    'press eN', 'set eN', 'focus eN', 'UI Automation', '截图坐标']) {
     assert.ok(r.includes(must), 'missing: ' + must);
   }
   for (const forbidden of ['macOS 窗口', 'Spotlight', '聚焦搜索', '访达', '程序坞', 'Dock', 'Safari', 'cmd+',
-    'control_center', 'win tile', 'win arrange', 'press eN', 'set eN', 'focus eN', '三个并排的小圆点']) {
+    'control_center', 'win tile', 'win arrange', '三个并排的小圆点', '第一版没有控件树']) {
     assert.ok(!r.includes(forbidden), 'unexpected macOS term: ' + forbidden);
   }
 });
@@ -34,7 +35,11 @@ test('Windows instructions drop unavailable tools when helper reports fewer capa
   const r = execRules(1024, 640, 100, { platform: 'win32', caps });
   assert.ok(!r.includes('spotlight'));
   assert.ok(!r.includes('press eN'));
+  assert.ok(!r.includes('set eN'));
+  assert.ok(!r.includes('focus eN'));
+  assert.ok(!r.includes('UI Automation'));
   assert.ok(r.includes('win fill'));
+  assert.ok(r.includes('未报告控件树能力'));
 });
 
 test('capability handshake filters unsupported tools per platform', () => {
@@ -43,7 +48,18 @@ test('capability handshake filters unsupported tools per platform', () => {
   assert.strictEqual(platform.supports(platform.WINDOWS_CAPABILITIES, 'capture'), true);
   assert.strictEqual(platform.isToolSupported({ type: 'spotlight' }, platform.WINDOWS_CAPABILITIES), false);
   assert.strictEqual(platform.isToolSupported({ type: 'mouse' }, platform.WINDOWS_CAPABILITIES), true);
+  assert.strictEqual(platform.isToolSupported({ type: 'ax', act: 'press' }, platform.WINDOWS_CAPABILITIES), true);
   assert.strictEqual(platform.isToolSupported({ type: 'win', action: 'tile' }, platform.WINDOWS_CAPABILITIES), false);
+});
+
+test('Windows prompt includes semantic control instructions when caps include axtree/axact', () => {
+  const r = execRules(1024, 640, 100, { platform: 'win32', caps: platform.WINDOWS_CAPABILITIES });
+  assert.ok(r.includes('press eN=按控件树 ref 点按'));
+  assert.ok(r.includes('set eN "文字"=设置控件值'));
+  assert.ok(r.includes('focus eN=聚焦控件'));
+  assert.ok(r.includes('优先用 press/set/focus'));
+  assert.ok(r.includes('浏览器、Electron 内容、游戏、画布'));
+  assert.ok(r.includes('截图坐标点击'));
 });
 
 test('helper path and build hint come from the platform profile', () => {

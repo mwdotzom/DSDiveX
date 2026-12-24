@@ -109,6 +109,7 @@
     <div class="note" id="asrNote">本地 ONNX（SenseVoice）：Silero VAD 切句 → 本地 SenseVoice 转写；本地 Qwen3-ASR（MLX，仅 macOS）：MLX 加速转写；云端模式：本地只跑 VAD，每段 16 位 PCM WAV（16k 单声道）POST 到 {Base URL}/v1/tools/asr（≤120s / 8 MiB，按音频时长计费）。</div>
     <div class="note" id="modelsNote">模型目录：启动时自动检测（可用 DSD_VOICE_MODELS 指定）。</div>
     <div style="margin-top:12px;border-top:1px solid #243551;padding-top:10px">
+      <label class="chk" style="margin-bottom:8px"><input type="checkbox" id="voiceEnabled"> 启用持续语音监听（Windows 默认关闭；可用 DSD_VOICE=1 临时启用）</label>
       <div class="row">
         <label class="chk"><input type="checkbox" id="hotwordsEnabled"> 启用热词上下文（本地 Qwen3-ASR，上限 180）</label>
         <label class="chk"><input type="checkbox" id="hotwordsIncludeApps"> 自动加入本机已安装 App 名称</label>
@@ -270,6 +271,7 @@
     setAsrOptions(c.asrProvider != null ? c.asrProvider : null);
     for (const k of FIELD_IDS) { if (k === 'asrProvider') continue; if (c[k] != null) $(k).value = c[k]; }
     $('taskPrompt').value = c.taskPrompt || '';
+    $('voiceEnabled').checked = c.voiceEnabled === true;
     $('hotwordsEnabled').checked = c.hotwordsEnabled !== false;
     $('hotwordsIncludeApps').checked = c.hotwordsIncludeApps !== false;
     $('hotwordsExtra').value = c.hotwordsExtra || '';
@@ -279,6 +281,7 @@
     return {
       apiKey: $('apiKey').value.trim(), baseUrl: $('baseUrl').value.trim(), model: $('model').value.trim() || 'deepseek-flash',
       asrProvider: $('asrProvider').value, asrApiKey: $('asrApiKey').value.trim(), asrBaseUrl: $('asrBaseUrl').value.trim(),
+      voiceEnabled: $('voiceEnabled').checked,
       hotwordsEnabled: $('hotwordsEnabled').checked, hotwordsIncludeApps: $('hotwordsIncludeApps').checked,
       hotwordsExtra: $('hotwordsExtra').value.trim(),
       taskPrompt: $('taskPrompt').value.trim(),

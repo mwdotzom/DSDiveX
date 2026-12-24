@@ -346,14 +346,16 @@ Worker emits `final` → `VoiceService.onFinal` → `agent.submitUserInput()`:
 | `settleMs` | 100 | Uniform delay before each screenshot (0–1000ms) |
 | `maxTokens` / `planMaxTokens` | 192 / 1600 | Execution / planning output cap |
 | `temperature` | 0 | |
-| `voiceEnabled` | true | |
+| `voiceEnabled` | macOS true; Windows false (disabled after first install/migration; enable in Settings or set `DSD_VOICE=1`) | Windows voice requires explicit opt-in |
 | `asrProvider` | macOS `qwen3mlx`; Windows `sensevoice` (when local SenseVoice model is present) or `deepseek` | One of `qwen3mlx` (macOS MLX only) / `sensevoice` (local ONNX) / `deepseek` (cloud) |
 | `asrBaseUrl` / `asrApiKey` | `''` | Inherit main config when empty (cloud only) |
 | `hotwordsEnabled` / `hotwordsIncludeApps` / `hotwordsExtra` | true / true / `''` | Hotwords |
+| `hotkeyBar` / `hotkeyStop` | `CommandOrControl+Alt+Space` / `CommandOrControl+Alt+Esc` | Open operator bar / stop the active run |
+| `controlPort` | 0 | Loopback control-bridge port; 0 = OS-assigned, discovery at `%APPDATA%\dsdivex-mac\control.json` |
 | `permsOnboarded` | false | First-launch permissions guide flag |
 | `mock` | false | Mock mode (no model calls) |
 
-When ASR-related fields change, the voice process **restarts automatically after 1 second**.
+When ASR-related fields change, the voice process **restarts automatically after 1 second**; enabling/disabling voice in Windows settings also starts/stops the worker.
 
 ---
 
@@ -568,8 +570,11 @@ npm start
 - Voice defaults on Windows: if `models\sensevoice\model.int8.onnx` and `models\sensevoice\tokens.txt` exist, the local ONNX SenseVoice engine is used; otherwise cloud DeepSeek ASR (API key required in Settings). Point `DSD_VOICE_MODELS` at another model directory if needed. MLX (`qwen3mlx`) is unsupported on Windows: legacy config is migrated once with a warning, and explicitly selecting `qwen3mlx` fails loudly while listing the local ONNX and cloud options.
 - Config and run logs go to Electron userData (`config.json` and `runs/` under `%APPDATA%\dsdivex-mac\`); startup errors are written to `dsd_main_error.log` in the system temp directory.
 - Permissions: the Windows permissions window shows microphone privacy access and elevation status, with buttons opening `ms-settings:privacy`; the tray loads `build\DSDiveX.ico` / `build\icon.ico` first and falls back to a text label.
-- Daily usage, no-microphone startup and known limitations: [SOP.md](SOP.md).
-- Deferred in the first edition: UI Automation tree/actions, Start search, Quick Settings, tiling/arrange, BitBlt fallback and raw capture, installer/packaging, signing, bundled model, Windows CI and a full DPI matrix.
+- Phase 2 operator control: `Ctrl+Alt+Space` opens the operator bar and `Ctrl+Alt+Esc` stops the active run; press Enter in the bar to start a goal or interject while running. Headless/script use runs `node scripts/ctl.mjs start|interject|stop|status|wait` (see `docs/operator-control.md` and [SOP.md](SOP.md)).
+- Windows UI Automation: the helper exposes `axtree` / `axact` (`press`/`set`/`focus`); when the capability handshake includes it, the agent prefers named controls and falls back to screenshot coordinates for sparse or failed trees. See `docs/windows-helper.md`.
+- Windows voice is off by default (enable via the Settings checkbox or `DSD_VOICE=1`); when off it does not spawn the worker or require model files. The tray uses `build\DSDiveX.ico` when present.
+- Daily usage, no-microphone startup and known limitations: [SOP.md](SOP.md); Phase 2 control details: `docs/operator-control.md`.
+- Still deferred: Start search, Quick Settings, tiling/arrange, BitBlt fallback and raw capture, installer/packaging, signing, bundled model, Windows CI and a full DPI matrix. UI Automation covers the foreground-window tree and `press`/`set`/`focus` only; no background-window trees or browser DOM.
 
 ---
 

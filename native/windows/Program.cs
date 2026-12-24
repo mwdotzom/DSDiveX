@@ -36,15 +36,15 @@ internal static class Program
         ("quickstate", true, "", "lightweight front/running/windows snapshot"),
         ("status", true, "", "watcher sequence counters"),
         ("perms", true, "", "screen/mic/elevation status"),
-        ("axtree", false, "", "not in first edition (deferred)"),
-        ("axact", false, "", "not in first edition (deferred)"),
+        ("axtree", true, "", "foreground control tree via UI Automation"),
+        ("axact", true, "Invoke/Toggle/SelectionItem/ExpandCollapse/LegacyIAccessible, ValuePattern.SetValue, SetFocus", ""),
         ("spotlight", false, "", "not in first edition (deferred)"),
         ("control_center", false, "", "not in first edition (deferred)"),
     };
 
     private static Dictionary<string, object> CapabilitiesProbe()
     {
-        var caps = new List<string> { "capture", "input", "type", "key", "windows", "apps", "quickstate", "perms" };
+        var caps = new List<string> { "capture", "input", "type", "key", "axtree", "axact", "windows", "apps", "quickstate", "perms" };
         var tools = new List<object>();
         foreach (var t in ToolCatalog)
             tools.Add(new Dictionary<string, object> { ["name"] = t.name, ["available"] = t.available, ["inject"] = t.inject, ["observe"] = t.observe });
@@ -155,8 +155,13 @@ internal static class Program
                     bool ok = hwnd != 0 && Native.SetWindowDisplayAffinity(new IntPtr(hwnd), on ? Native.WDA_EXCLUDEFROMCAPTURE : Native.WDA_NONE);
                     return new Dictionary<string, object> { ["ok"] = ok };
                 }
-            case "axtree": return Util.Err("unsupported", "capability", "axtree");
-            case "axact": return Util.Err("unsupported", "capability", "axact");
+            case "axtree": return Ax.Tree(obj);
+            case "axact":
+                {
+                    var b = Watcher.BaseSeqs(); var t0 = Watcher.NowSec();
+                    var r = Ax.Act(obj);
+                    return WithWait(r, b, t0);
+                }
             case "spotlight": return Util.Err("unsupported", "capability", "search");
             case "control_center": return Util.Err("unsupported", "capability", "panel");
             case "quit": return new Dictionary<string, object> { ["ok"] = true, ["_quit"] = true };

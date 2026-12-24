@@ -46,14 +46,15 @@ test('helper capabilities and info expose implemented families on Windows', { sk
     const caps = await h.capabilities();
     assert.strictEqual(caps.ok, true);
     assert.strictEqual(caps.platform, 'windows');
-    for (const c of ['capture', 'input', 'type', 'key', 'windows', 'apps', 'quickstate', 'perms']) {
+    for (const c of ['capture', 'input', 'type', 'key', 'windows', 'apps', 'quickstate', 'perms', 'axtree', 'axact']) {
       assert.ok(caps.capabilities.includes(c), 'missing capability ' + c);
     }
-    for (const missing of ['axtree', 'axact', 'search', 'panel', 'tile', 'arrange']) {
+    for (const missing of ['search', 'panel', 'tile', 'arrange']) {
       assert.ok(!caps.capabilities.includes(missing), 'unexpected capability ' + missing);
     }
     const tools = Object.fromEntries(caps.tools.map((t) => [t.name, t.available]));
-    assert.strictEqual(tools.axtree, false);
+    assert.strictEqual(tools.axtree, true);
+    assert.strictEqual(tools.axact, true);
     assert.strictEqual(tools.capture, true);
     const info = await h.info(process.pid, []);
     assert.strictEqual(info.ok, true);
@@ -114,9 +115,9 @@ test('helper window inventory shape and unsupported errors', { skip }, async () 
     const missing = await h.win({ action: 'focus', app: 'definitely-not-open-xyz' });
     assert.strictEqual(missing.ok, false);
     assert.strictEqual(missing.error, 'window_not_found');
-    const unsupported = await h.axtree();
-    assert.strictEqual(unsupported.ok, false);
-    assert.strictEqual(unsupported.error, 'unsupported');
+    const tree = await h.axtree();
+    assert.strictEqual(tree.ok, true);
+    assert.ok(Array.isArray(tree.lines));
     const tile = await h.win({ action: 'tile', app: 'x' });
     assert.strictEqual(tile.ok, false);
   } finally { h.stop(); }

@@ -1,0 +1,509 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>DSDiveX · 操作栏</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html { background: #0a1020; }
+  body {
+    margin: 0 auto;
+    min-width: 420px;
+    max-width: 480px;
+    padding: 10px 12px 12px;
+    background: #0a1020;
+    color: #e8eefc;
+    font: 13px/1.5 -apple-system, "PingFang SC", "Helvetica Neue", "Microsoft YaHei", sans-serif;
+  }
+  .topbar { display: flex; align-items: stretch; gap: 6px; margin-bottom: 8px; }
+  .status-bar {
+    flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px;
+    padding: 7px 10px; border-radius: 11px; background: #0d1729; border: 1px solid #243551;
+  }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #64748b; flex: none; }
+  .dot.planning, .dot.resetting, .dot.stopping { background: #fbbf24; }
+  .dot.running { background: #38bdf8; box-shadow: 0 0 0 4px rgba(56,189,248,.18); }
+  .dot.done { background: #22c55e; }
+  .dot.stopped { background: #94a3b8; }
+  .dot.error { background: #ef4444; }
+  #state { font-weight: 800; white-space: nowrap; flex: none; }
+  #step { color: #38bdf8; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; flex: none; }
+  #msg { color: #9fb4d4; flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .row { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+  input[type=text] {
+    flex: 1 1 auto; min-width: 0;
+    background: #0b1425; border: 1px solid #243551; border-radius: 8px;
+    color: #e8eefc; padding: 7px 10px; font: inherit; outline: none;
+  }
+  input[type=text]::placeholder { color: #6c84a8; }
+  input[type=text]:focus { border-color: #38bdf8; box-shadow: 0 0 0 2px rgba(56,189,248,.24); }
+  button {
+    flex: none; white-space: nowrap; cursor: pointer;
+    border: 1px solid #2f4a72; background: #16263f; color: #dce8fa;
+    border-radius: 8px; padding: 7px 12px; font: inherit; font-weight: 700;
+  }
+  button:hover { border-color: #4b74ac; }
+  button.primary { background: linear-gradient(180deg,#22c55e,#16a34a); border-color: #86efac; color: #03170d; }
+  button.danger { background: #3b1519; border-color: #7f1d1d; color: #fca5a5; }
+  button.ghost { background: transparent; padding: 7px 9px; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  input:focus-visible, button:focus-visible { outline: 2px solid #7dd3fc; outline-offset: 2px; }
+  .meta-line {
+    display: flex; align-items: baseline; gap: 6px; min-width: 0;
+    margin-bottom: 5px; font-size: 12px; color: #9fb4d4;
+  }
+  .meta-label { flex: none; color: #7e96b8; font-weight: 700; white-space: nowrap; }
+  #goalText { color: #dce8fa; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #interjectList { list-style: none; margin: 0; padding: 0; flex: 1; min-width: 0; color: #b9cdec; }
+  #interjectList li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; line-height: 1.45; }
+  #interjectList li::before { content: "· "; color: #38bdf8; }
+  .result {
+    margin-top: 6px; padding: 7px 10px; border-radius: 9px;
+    background: #0c2420; border: 1px solid #1f8f68; color: #a7f3d0;
+    font-weight: 700; font-size: 12.5px; white-space: pre-wrap; word-break: break-word;
+  }
+  .error {
+    margin-top: 6px; padding: 7px 10px; border-radius: 9px;
+    background: #2a1115; border: 1px solid #7f1d1d; color: #fca5a5;
+    font-size: 12.5px; white-space: pre-wrap; word-break: break-word;
+  }
+  .hint { margin-top: 5px; color: #7e96b8; font-size: 11.5px; line-height: 1.4; }
+  .hint.warn { color: #fbbf24; font-weight: 700; }
+  .sr-only {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+  }
+</style>
+</head>
+<body>
+<div class="topbar">
+  <div class="status-bar" role="status" aria-live="polite" aria-label="运行状态">
+    <span class="dot" id="dot" aria-hidden="true"></span>
+    <span id="state">待机</span>
+    <span id="step" hidden></span>
+    <span id="msg">输入目标后按 Enter 开始</span>
+  </div>
+  <button id="hideBtn" type="button" class="ghost" aria-label="隐藏操作栏" title="隐藏操作栏 (Esc)">×</button>
+</div>
+
+<div id="goalLine" class="meta-line" hidden>
+  <span class="meta-label">目标</span>
+  <span id="goalText"></span>
+</div>
+
+<div class="row">
+  <label class="sr-only" for="goal">任务目标</label>
+  <input id="goal" type="text" placeholder="输入任务目标，Enter 开始…" aria-label="任务目标" title="输入任务目标：空闲时 Enter 开始，运行中 Enter 发送插话" autocomplete="off" spellcheck="false" autofocus>
+  <button id="startBtn" type="button" class="primary" aria-label="开始任务" title="开始任务 (Enter / Ctrl+Enter)">开始</button>
+</div>
+
+<div class="row">
+  <label class="sr-only" for="interject">插话内容</label>
+  <input id="interject" type="text" placeholder="运行中输入插话，Enter 发送…" aria-label="插话内容" title="运行中输入插话，Enter 发送 (Ctrl+Enter)" autocomplete="off" spellcheck="false">
+  <button id="interjectBtn" type="button" aria-label="发送插话" title="发送插话 (Enter / Ctrl+Enter)">插话</button>
+  <button id="stopBtn" type="button" class="danger" aria-label="停止任务" title="停止当前任务 (点击或停止快捷键)">停止</button>
+</div>
+
+<div id="interjections" class="meta-line" hidden>
+  <span class="meta-label">插话 <span id="interjectCount">0</span> 条</span>
+  <ul id="interjectList"></ul>
+</div>
+
+<div id="result" class="result" role="status" aria-live="polite" hidden></div>
+<div id="error" class="error" role="alert" aria-live="assertive" hidden></div>
+<div id="hint" class="hint">Enter：空闲时开始 · 运行中插话 · Ctrl+Enter 同 Enter · Esc 隐藏</div>
+<script>
+(function () {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const STATE_LABEL = {
+    idle: '待机', resetting: '重置中', planning: '规划中', running: '运行中',
+    stopping: '停止中', done: '完成', stopped: '已停止', error: '出错'
+  };
+  const ACTIVE_STATES = ['resetting', 'planning', 'running', 'stopping'];
+
+  let lastStatus = {};
+  let running = false;
+  let pending = { start: false, interject: false, stop: false };
+  let interjections = [];
+  let interjectCount = 0;
+  let apiError = '';
+  let statusError = '';
+  let hintTimer = null;
+
+  // 浏览器预览（或缺少 preload）时使用的内存占位实现，保证页面可渲染、可交互
+  function createPreviewOperator() {
+    const listeners = new Set();
+    let current = {
+      running: false, state: 'idle', message: '预览模式：未连接主进程', goal: '',
+      startedAt: null, endedAt: null, result: '', error: '', interjections: []
+    };
+    function snapshot() {
+      return Object.assign({}, current, { interjections: current.interjections.slice() });
+    }
+    function emit() {
+      const snap = snapshot();
+      for (const cb of listeners) {
+        try { cb(snap); } catch (_) { /* 订阅者异常不能影响操作栏 */ }
+      }
+    }
+    return {
+      status: async () => snapshot(),
+      start: async (goal) => {
+        const text = normalizeText(goal).trim();
+        if (current.running) return { ok: false, error: '任务正在运行中', code: 'busy' };
+        if (!text) return { ok: false, error: '请输入任务目标', code: 'empty' };
+        current = {
+          running: true, state: 'running', message: '运行中（预览）', goal: text,
+          startedAt: Date.now(), endedAt: null, result: '', error: '', interjections: []
+        };
+        emit();
+        return { ok: true, started: true };
+      },
+      interject: async (text) => {
+        const t = normalizeText(text).trim();
+        if (!t) return { ok: false, error: '插话不能为空', code: 'empty' };
+        if (!current.running) return { ok: false, error: '当前没有运行中的任务', code: 'idle' };
+        current.interjections.push(t);
+        emit();
+        return { ok: true, count: current.interjections.length };
+      },
+      stop: async () => {
+        if (!current.running) return { ok: true };
+        current = Object.assign({}, current, {
+          running: false, state: 'stopped', message: '已停止（预览）',
+          endedAt: Date.now(), result: current.result || '已由用户停止。'
+        });
+        emit();
+        return { ok: true, stopping: true };
+      },
+      hide: () => {},
+      onStatus: (cb) => {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      }
+    };
+  }
+
+  const dsapi = (typeof window !== 'undefined' && window.dsapi) ? window.dsapi : null;
+  const dsd = (typeof window !== 'undefined' && window.dsd) ? window.dsd : null;
+  const bridge = (dsapi && dsapi.operator) || (dsd && dsd.operator) || null;
+  const operator = bridge || createPreviewOperator();
+  const DEFAULT_HINT = $('hint').textContent;
+
+  function normalizeText(value) {
+    return value == null ? '' : String(value);
+  }
+  function isActiveState(state) {
+    return ACTIVE_STATES.indexOf(state) !== -1;
+  }
+  function errorMessage(value, fallback) {
+    if (typeof value === 'string' && value.trim()) return value.trim();
+    if (value && typeof value === 'object') {
+      if (typeof value.error === 'string' && value.error.trim()) return value.error.trim();
+      if (typeof value.message === 'string' && value.message.trim()) return value.message.trim();
+    }
+    return fallback;
+  }
+  function dotClass(state, active) {
+    if (active && !state) return 'dot running';
+    if (active && state !== 'planning' && state !== 'resetting' && state !== 'stopping') return 'dot running';
+    return 'dot ' + (state || 'idle');
+  }
+  function syncButtons() {
+    $('startBtn').disabled = pending.start;
+    $('interjectBtn').disabled = pending.interject;
+    $('stopBtn').disabled = pending.stop;
+  }
+  function renderError() {
+    const text = apiError || statusError || '';
+    const el = $('error');
+    el.textContent = text;
+    el.hidden = !text;
+  }
+  function clearErrors() {
+    apiError = '';
+    statusError = '';
+    renderError();
+  }
+  function showError(message) {
+    apiError = normalizeText(message) || '操作失败';
+    renderError();
+  }
+  function showHint(text) {
+    const el = $('hint');
+    el.textContent = text || DEFAULT_HINT;
+    el.classList.toggle('warn', !!text);
+    if (hintTimer) clearTimeout(hintTimer);
+    hintTimer = null;
+    if (text) {
+      hintTimer = setTimeout(() => {
+        hintTimer = null;
+        el.textContent = DEFAULT_HINT;
+        el.classList.remove('warn');
+      }, 2400);
+    }
+  }
+  function renderInterjections() {
+    const count = Math.max(0, interjectCount || 0, interjections.length);
+    $('interjectCount').textContent = String(count);
+    const list = $('interjectList');
+    list.textContent = '';
+    const recent = interjections.slice(-5);
+    for (const text of recent) {
+      const li = document.createElement('li');
+      li.textContent = text;
+      li.title = text;
+      list.appendChild(li);
+    }
+    $('interjections').hidden = count === 0 && interjections.length === 0;
+  }
+  function recordInterjection(text, count) {
+    if (count != null && count > 0) {
+      interjectCount = count;
+      if (interjections.length < interjectCount) interjections.push(text);
+    } else {
+      interjections.push(text);
+      interjectCount = Math.max(interjectCount + 1, interjections.length);
+    }
+    renderInterjections();
+  }
+
+  function applyStatus(raw) {
+    if (!raw || typeof raw !== 'object') return;
+    const prev = lastStatus || {};
+    const rawState = typeof raw.state === 'string' && raw.state ? raw.state : '';
+    let nextRunning;
+    if (typeof raw.running === 'boolean') nextRunning = raw.running;
+    else if (typeof raw.active === 'boolean') nextRunning = raw.active;
+    else if (rawState) nextRunning = isActiveState(rawState);
+    else nextRunning = !!prev.running;
+    running = nextRunning;
+    const state = rawState || normalizeText(prev.state) || (running ? 'running' : 'idle');
+
+    const merged = Object.assign({}, prev, raw);
+    merged.running = running;
+    merged.state = state;
+    lastStatus = merged;
+
+    $('dot').className = dotClass(state, running);
+    $('state').textContent = STATE_LABEL[state] || state || (running ? '运行中' : '待机');
+
+    const stepEl = $('step');
+    if (merged.step != null) {
+      stepEl.textContent = merged.maxSteps != null ? merged.step + '/' + merged.maxSteps : String(merged.step);
+      stepEl.hidden = false;
+    } else {
+      stepEl.textContent = '';
+      stepEl.hidden = true;
+    }
+
+    const msg = normalizeText(merged.message);
+    $('msg').textContent = msg;
+    $('msg').title = msg;
+
+    const goal = normalizeText(merged.goal).trim();
+    $('goalLine').hidden = !goal;
+    $('goalText').textContent = goal;
+    $('goalText').title = goal;
+
+    statusError = raw.error != null ? normalizeText(raw.error) : (running ? '' : statusError);
+    let resultText = '';
+    if (!running && !(state === 'error' && statusError)) {
+      if (raw.result != null) resultText = normalizeText(raw.result);
+      else if (raw.finalMessage != null) resultText = normalizeText(raw.finalMessage);
+      else if (merged.result != null) resultText = normalizeText(merged.result);
+      else if (merged.finalMessage != null) resultText = normalizeText(merged.finalMessage);
+    }
+    const resultEl = $('result');
+    resultEl.textContent = resultText;
+    resultEl.title = resultText;
+    resultEl.hidden = !resultText;
+    renderError();
+
+    const goalChanged = raw.goal != null && prev.goal != null && normalizeText(raw.goal) !== normalizeText(prev.goal);
+    const startedNewRun = !prev.running && running && (state === 'planning' || state === 'resetting' || state === 'running');
+    if (goalChanged || startedNewRun) {
+      interjections = [];
+      interjectCount = 0;
+    }
+    if (Array.isArray(raw.interjections)) {
+      interjections = raw.interjections.map((item) => normalizeText(item));
+      interjectCount = interjections.length;
+    } else if (typeof raw.interjections === 'number' && Number.isFinite(raw.interjections)) {
+      interjectCount = Math.max(0, raw.interjections);
+      if (interjectCount === 0) interjections = [];
+      else if (interjections.length > interjectCount) interjections = interjections.slice(-interjectCount);
+    } else if (raw.count != null && Number.isFinite(Number(raw.count))) {
+      interjectCount = Math.max(0, Number(raw.count));
+    }
+    renderInterjections();
+  }
+
+  async function refreshStatus() {
+    try {
+      const status = await operator.status();
+      if (status) applyStatus(status);
+    } catch (err) {
+      showError(errorMessage(err, '获取状态失败'));
+    }
+  }
+
+  function onStartSucceeded(goal) {
+    clearErrors();
+    $('goal').value = '';
+    interjections = [];
+    interjectCount = 0;
+    renderInterjections();
+    applyStatus({
+      running: true,
+      state: 'running',
+      goal: goal,
+      message: '已开始，等待运行状态…',
+      step: 0,
+      result: '',
+      error: ''
+    });
+  }
+
+  async function handleStart(rawGoal) {
+    const goal = normalizeText(rawGoal).trim();
+    if (!goal) {
+      showHint('请输入任务目标后再按 Enter');
+      $('goal').focus();
+      return;
+    }
+    if (pending.start) return;
+    pending.start = true;
+    syncButtons();
+    clearErrors();
+    try {
+      const res = await operator.start(goal);
+      if (res && res.ok) onStartSucceeded(goal);
+      else showError(errorMessage(res, '启动失败'));
+    } catch (err) {
+      showError(errorMessage(err, '启动失败'));
+    } finally {
+      pending.start = false;
+      syncButtons();
+    }
+  }
+
+  async function handleInterject(rawText, inputEl) {
+    const text = normalizeText(rawText).trim();
+    if (!text) {
+      showHint('请输入插话内容后再按 Enter');
+      if (inputEl && typeof inputEl.focus === 'function') inputEl.focus();
+      return;
+    }
+    if (pending.interject) return;
+    pending.interject = true;
+    syncButtons();
+    clearErrors();
+    try {
+      const res = await operator.interject(text);
+      if (res && res.ok) {
+        if (inputEl) inputEl.value = '';
+        const count = typeof res.count === 'number' && Number.isFinite(res.count) ? res.count : null;
+        recordInterjection(text, count);
+      } else {
+        showError(errorMessage(res, '插话失败'));
+      }
+    } catch (err) {
+      showError(errorMessage(err, '插话失败'));
+    } finally {
+      pending.interject = false;
+      syncButtons();
+    }
+  }
+
+  async function handleStop() {
+    if (pending.stop) return;
+    const wasRunning = running;
+    pending.stop = true;
+    syncButtons();
+    clearErrors();
+    try {
+      const res = await operator.stop();
+      if (res && res.ok) {
+        if (wasRunning) {
+          if (running) {
+            applyStatus({ running: true, state: 'stopping', message: '正在停止…', result: '', error: '' });
+          }
+        } else {
+          showHint('当前没有正在运行的任务');
+        }
+      } else {
+        showError(errorMessage(res, '停止失败'));
+      }
+    } catch (err) {
+      showError(errorMessage(err, '停止失败'));
+    } finally {
+      pending.stop = false;
+      syncButtons();
+    }
+  }
+
+  function hideBar() {
+    try {
+      if (operator && typeof operator.hide === 'function') operator.hide();
+    } catch (_) { /* 隐藏失败不应影响渲染进程 */ }
+  }
+
+  function bindEnter(input, handler) {
+    input.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      if (e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      // Enter 与 Ctrl+Enter 走同一提交路径
+      handler(e);
+    });
+  }
+
+  bindEnter($('goal'), () => {
+    if (running) {
+      const text = $('goal').value;
+      if (text.trim()) handleInterject(text, $('goal'));
+      else {
+        showHint('运行中：在下方输入插话内容');
+        $('interject').focus();
+      }
+    } else {
+      handleStart($('goal').value);
+    }
+  });
+  bindEnter($('interject'), () => handleInterject($('interject').value, $('interject')));
+
+  $('startBtn').addEventListener('click', () => handleStart($('goal').value));
+  $('interjectBtn').addEventListener('click', () => handleInterject($('interject').value, $('interject')));
+  $('stopBtn').addEventListener('click', () => handleStop());
+  $('hideBtn').addEventListener('click', () => hideBar());
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (e.isComposing || e.keyCode === 229) return;
+    e.preventDefault();
+    hideBar();
+  });
+
+  window.addEventListener('focus', () => {
+    const active = document.activeElement;
+    if (!active || active === document.body || active.tagName === 'BUTTON') $('goal').focus();
+  });
+
+  if (operator && typeof operator.onStatus === 'function') {
+    const unsubscribe = operator.onStatus((status) => applyStatus(status));
+    window.addEventListener('pagehide', () => {
+      if (typeof unsubscribe === 'function') unsubscribe();
+    });
+  }
+
+  syncButtons();
+  renderInterjections();
+  refreshStatus();
+})();
+</script>
+</body>
+</html>

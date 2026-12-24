@@ -18,6 +18,8 @@ const {
   resolvePython,
   defaultAsrProvider,
   migrateWindowsAsrProvider,
+  migrateWindowsVoiceOptIn,
+  voiceEnabledNow,
   unsupportedAsrProviderMessage,
 } = require('../lib/voice');
 
@@ -66,6 +68,29 @@ test('checkVoiceModels reports missing files and picks the first complete direct
     fs.rmSync(d1, { recursive: true, force: true });
     fs.rmSync(d2, { recursive: true, force: true });
   }
+});
+
+test('Windows voice opt-in migrates once to disabled and respects explicit enable/env overrides', () => {
+  const legacy = { voiceEnabled: true };
+  const mig = migrateWindowsVoiceOptIn(legacy, legacy, 'win32');
+  assert.strictEqual(mig.changed, true);
+  assert.strictEqual(legacy.voiceEnabled, false);
+  assert.strictEqual(legacy.voiceOptInMigratedWin, true);
+
+  const already = { voiceEnabled: true, voiceOptInMigratedWin: true };
+  const mig2 = migrateWindowsVoiceOptIn(already, already, 'win32');
+  assert.strictEqual(mig2.changed, false);
+  assert.strictEqual(already.voiceEnabled, true);
+
+  const mac = { voiceEnabled: true };
+  assert.strictEqual(migrateWindowsVoiceOptIn(mac, mac, 'darwin').changed, false);
+  assert.strictEqual(mac.voiceEnabled, true);
+
+  assert.strictEqual(voiceEnabledNow({ voiceEnabled: false }, {}), false);
+  assert.strictEqual(voiceEnabledNow({ voiceEnabled: true }, {}), true);
+  assert.strictEqual(voiceEnabledNow({ voiceEnabled: false }, { DSD_VOICE: '1' }), true);
+  assert.strictEqual(voiceEnabledNow({ voiceEnabled: true }, { DSD_NO_VOICE: '1' }), false);
+  assert.strictEqual(voiceEnabledNow({ voiceEnabled: true }, { DSD_NO_VOICE: '1', DSD_VOICE: '1' }), false);
 });
 
 test('voiceModelDirs puts DSD_VOICE_MODELS first and falls back to repo models', () => {
