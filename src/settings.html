@@ -40,6 +40,7 @@
   .perm { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 0; font-size: 12px; }
   .ok { color: #6ee7b7; font-weight: 700; }
   .bad { color: #fca5a5; font-weight: 700; }
+  .warn { color: #fbbf24; font-weight: 700; }
   .hint { color: #7e96b8; font-size: 12px; font-weight: 400; }
   .chk { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #fbbf24; }
   .note { font-size: 11.5px; color: #7e96b8; margin-top: 6px; }
@@ -68,12 +69,13 @@
     <div class="brand"><div class="logo"><img src="../assets/icons/icon-square.png" alt="DSDiveX"></div><span>DSDiveX</span></div>
     <div class="sub">纯鼠标 Agent · 整屏单图 + 坐标刻度 · 行动由模型，文字只在结束时输出一次</div>
   </header>
+  <div class="sub" id="platformLine" style="margin:-8px 0 12px">运行平台：检测中…</div>
 
   <div class="status-bar">
     <span class="dot" id="stDot"></span>
     <span id="stState">待机</span>
     <span id="stStep">0/0</span>
-    <span id="stMsg">软件启动后自动语音监听：顶部小方块只说/听，双击 Esc 强制停止；设置可从菜单栏 DSDiveX 图标打开</span>
+    <span id="stMsg">软件启动后自动语音监听：顶部小方块只说/听，双击 Esc 强制停止；设置可从系统托盘 DSDiveX 图标打开</span>
   </div>
 
   <div class="card">
@@ -95,10 +97,7 @@
     <h2>语音识别（ASR）与热词</h2>
     <div class="grid">
       <label class="f">识别引擎
-        <select id="asrProvider">
-          <option value="qwen3mlx">本地 Qwen3-ASR-0.6B（MLX，Apple 芯片，默认）</option>
-          <option value="deepseek">云端 DeepSeek ASR（/v1/tools/asr）</option>
-        </select>
+        <select id="asrProvider"></select>
       </label>
       <label class="f">ASR API Key（仅云端模式，留空沿用上方 DeepSeek API Key）
         <input type="password" id="asrApiKey" placeholder="留空 = 使用上方 API Key" autocomplete="off">
@@ -107,8 +106,8 @@
         <input type="text" id="asrBaseUrl" placeholder="https://api.deepseek.com">
       </label>
     </div>
-    <div class="note">本地 Qwen3-ASR（MLX）：Silero VAD 切句 → MLX 加速转写（qwen3-asr-mlx，约 1.5GB）；云端模式：本地只跑 VAD，每段 16 位 PCM WAV（16k 单声道）POST 到 {Base URL}/v1/tools/asr（≤120s / 8 MiB，按音频时长计费）。</div>
-    <div class="note" id="modelsNote">独立模型包位置：~/Documents/DSDiveXMODLE/models（将 DSDiveX-models-v0.1.0-macos-arm64.zip 解压到 ~/Documents/DSDiveXMODLE/；软件启动前自动检测该位置）</div>
+    <div class="note" id="asrNote">本地 ONNX（SenseVoice）：Silero VAD 切句 → 本地 SenseVoice 转写；本地 Qwen3-ASR（MLX，仅 macOS）：MLX 加速转写；云端模式：本地只跑 VAD，每段 16 位 PCM WAV（16k 单声道）POST 到 {Base URL}/v1/tools/asr（≤120s / 8 MiB，按音频时长计费）。</div>
+    <div class="note" id="modelsNote">模型目录：启动时自动检测（可用 DSD_VOICE_MODELS 指定）。</div>
     <div style="margin-top:12px;border-top:1px solid #243551;padding-top:10px">
       <div class="row">
         <label class="chk"><input type="checkbox" id="hotwordsEnabled"> 启用热词上下文（本地 Qwen3-ASR，上限 180）</label>
@@ -117,7 +116,7 @@
         <span id="hotwordsStat" class="hint">热词 —/180</span>
       </div>
       <label class="f" style="margin-top:8px">附加热词（开发者 / 网站 / 系统操作词等，逗号或换行分隔；优先级低于本机 App 与内置词，超出 180 会截断）
-        <textarea id="hotwordsExtra" rows="2" placeholder="例如：GitHub, VS Code, React, 飞书, 聚焦搜索"></textarea>
+        <textarea id="hotwordsExtra" rows="2" placeholder="例如：GitHub, VS Code, React, 飞书, 任务栏"></textarea>
       </label>
       <div id="hotwordsPreview" class="note" style="max-height:86px;overflow:auto;background:#0b1425;border:1px solid #243551;border-radius:8px;padding:8px 10px;margin-top:8px;color:#a9bcd8"></div>
       <div class="note">热词作为 Qwen3-ASR 的 system 上下文传入，用于偏向 GitHub / VS Code / 本机 App 名等专有名词的写法；保存后若引擎或热词设置变化会自动重启语音进程。</div>
@@ -127,9 +126,9 @@
   <div class="card">
     <h2>任务指令与结束</h2>
     <label class="f">默认指令（备用默认任务；平时语音输入会作为新的目标或插话）
-      <textarea id="taskPrompt" rows="2" placeholder="例如：打开备忘录并新建一条笔记；或：把 Safari 窗口移到屏幕右侧。留空则使用通用指令。"></textarea>
+      <textarea id="taskPrompt" rows="2" placeholder="例如：打开记事本并新建一条笔记；或：把浏览器窗口移到屏幕右侧。留空则使用通用指令。"></textarea>
     </label>
-    <div class="note">不再自动打开/重置任何内置网页。请先把要操作的界面放到屏幕上，模型按你的指令、截图与默认上下文（App 列表 / 运行中 App / 窗口 / 焦点控件树）操作；每次回复最多 3 个工具并行；目标达成输出 done 结语，无法继续输出 fail 原因，单步不输出给用户的文字，仅在任务结束时输出一次最终消息。同一操作最多重复 2 次。</div>
+    <div class="note">不再自动打开/重置任何内置网页。请先把要操作的界面放到屏幕上，模型按你的指令、截图与默认上下文（App 列表 / 运行中 App / 窗口 / 焦点界面信息）操作；每次回复最多 3 个工具并行；目标达成输出 done 结语，无法继续输出 fail 原因，单步不输出给用户的文字，仅在任务结束时输出一次最终消息。同一操作最多重复 2 次。</div>
   </div>
 
   <div class="card">
@@ -143,7 +142,7 @@
       <label class="f">规划 max_tokens<input type="number" id="planMaxTokens" min="128" max="4096"></label>
       <label class="f">temperature<input type="number" id="temperature" step="0.1" min="0" max="1"></label>
     </div>
-    <div class="note">每步请求 = 固定规则 + 目标与全部插话 + 计划 + 历史操作记录（滑动窗口，默认 24 条，超出舍弃并标注更早条数）+ 当前环境（App 列表 / 运行中 App / 窗口 / 焦点 AX 树）+ 鼠标坐标 + 上次结果 + 带刻度整屏截图；完整日志写入 userData/runs。</div>
+    <div class="note">每步请求 = 固定规则 + 目标与全部插话 + 计划 + 历史操作记录（滑动窗口，默认 24 条，超出舍弃并标注更早条数）+ 当前环境（App 列表 / 运行中 App / 窗口 / 焦点界面信息）+ 鼠标坐标 + 上次结果 + 带刻度整屏截图；完整日志写入 userData/runs。</div>
     <details class="adv" id="advBox">
       <summary>高级选项</summary>
       <div class="adv-body">
@@ -174,11 +173,12 @@
 
   <div class="card">
     <h2>系统权限 <button id="refreshPermBtn" class="ghost" style="float:right;padding:2px 10px;font-size:11px">重新检测</button></h2>
-    <div class="perm"><span>屏幕录制（抓屏）</span><span><span id="permScreen">点“重新检测”查看</span> <button id="openScreenPerm" class="ghost" style="padding:3px 10px;font-size:11px">打开设置</button></span></div>
-    <div class="perm"><span>辅助功能（CGEvent 鼠标/键盘/AX）</span><span><span id="permAx">点“重新检测”查看</span> <button id="openAxPerm" class="ghost" style="padding:3px 10px;font-size:11px">打开设置</button></span></div>
-    <div class="perm"><span>输入监控（全局按键/双击 Esc）</span><span><span id="permListen">点“重新检测”查看</span> <button id="openListenPerm" class="ghost" style="padding:3px 10px;font-size:11px">打开设置</button></span></div>
-    <div class="perm"><span>麦克风（持续语音监听）</span><span><span id="permMic">点“重新检测”查看</span> <button id="openMicPerm" class="ghost" style="padding:3px 10px;font-size:11px">授权/设置</button></span></div>
-    <div class="note">首次启动会一次性申请以上全部权限并弹出权限检查窗；之后可从菜单栏 DSDiveX 图标 →「权限检查…」重新查看。打包版在系统设置里显示为 DSDiveX（npm start 开发运行时为 Electron）。</div>
+    <div class="perm mac-only"><span>屏幕录制（抓屏）</span><span><span id="permScreen">点“重新检测”查看</span> <button id="openScreenPerm" class="ghost" style="padding:3px 10px;font-size:11px">打开设置</button></span></div>
+    <div class="perm mac-only"><span>辅助功能（鼠标/键盘事件、控件树）</span><span><span id="permAx">点“重新检测”查看</span> <button id="openAxPerm" class="ghost" style="padding:3px 10px;font-size:11px">打开设置</button></span></div>
+    <div class="perm mac-only"><span>输入监控（全局按键/双击 Esc）</span><span><span id="permListen">点“重新检测”查看</span> <button id="openListenPerm" class="ghost" style="padding:3px 10px;font-size:11px">打开设置</button></span></div>
+    <div class="perm"><span id="permMicName">麦克风（持续语音监听）</span><span><span id="permMic">点“重新检测”查看</span> <button id="openMicPerm" class="ghost" style="padding:3px 10px;font-size:11px">授权/设置</button></span></div>
+    <div class="perm win-only" style="display:none"><span>管理员权限（可选，用于操作提权窗口）</span><span><span id="permElev">点“重新检测”查看</span></span></div>
+    <div class="note" id="permNote">首次启动会一次性申请所需权限并弹出权限检查窗；之后可从系统托盘 DSDiveX 图标 →「权限检查…」重新查看。</div>
   </div>
 
   <div class="card">
@@ -196,10 +196,79 @@
   const $ = (id) => document.getElementById(id);
   const num = (id) => Number($(id).value);
   const FIELD_IDS = ['apiKey','baseUrl','model','asrProvider','asrApiKey','asrBaseUrl','maxSteps','historyLimit','maxTokens','planMaxTokens','temperature','settleMs'];
+  const PLATFORM = {
+    macos: {
+      asrOptions: [
+        ['qwen3mlx', '本地 Qwen3-ASR-0.6B（MLX，Apple 芯片，默认）'],
+        ['deepseek', '云端 DeepSeek ASR（/v1/tools/asr）'],
+      ],
+      asrNote: '本地 Qwen3-ASR（MLX）：Silero VAD 切句 → MLX 加速转写（qwen3-asr-mlx，约 1.5GB）；云端模式：本地只跑 VAD，每段 16 位 PCM WAV（16k 单声道）POST 到 {Base URL}/v1/tools/asr（≤120s / 8 MiB，按音频时长计费）。',
+      hotwordsPlaceholder: '例如：GitHub, VS Code, React, 飞书, 聚焦搜索',
+      taskPlaceholder: '例如：打开备忘录并新建一条笔记；或：把 Safari 窗口移到屏幕右侧。留空则使用通用指令。',
+      micName: '麦克风（持续语音监听）',
+      micBtn: '授权/设置',
+      permNote: '首次启动会一次性申请以上全部权限并弹出权限检查窗；之后可从系统托盘 DSDiveX 图标 →「权限检查…」重新查看。打包版在系统设置里显示为 DSDiveX（npm start 开发运行时为 Electron）。',
+    },
+    windows: {
+      asrOptions: [
+        ['sensevoice', '本地 ONNX SenseVoice（检测到模型时默认）'],
+        ['deepseek', '云端 DeepSeek ASR（/v1/tools/asr，无本地模型时默认）'],
+      ],
+      asrNote: 'Windows 第一版：检测到 models/sensevoice/model.int8.onnx 与 tokens.txt 时默认使用本地 ONNX SenseVoice；否则默认云端 DeepSeek ASR（本地只跑 Silero VAD，每段 16 位 PCM WAV POST 到 {Base URL}/v1/tools/asr）。Windows 不支持 MLX 引擎（qwen3mlx）。',
+      hotwordsPlaceholder: '例如：GitHub, VS Code, React, 飞书, 任务栏',
+      taskPlaceholder: '例如：打开记事本并新建一条笔记；或：把浏览器窗口移到屏幕右侧。留空则使用通用指令。',
+      micName: '麦克风隐私访问（持续语音监听）',
+      micBtn: '打开设置',
+      permNote: 'Windows 第一版不需要屏幕录制或辅助功能授权；请确认麦克风隐私访问与（可选）管理员权限。之后可从系统托盘 DSDiveX 图标 →「权限检查…」重新查看。',
+    },
+  };
+  let platformId = 'macos';
+  function platformUi() { return PLATFORM[platformId] || PLATFORM.macos; }
+  function setAsrOptions(selected) {
+    const sel = $('asrProvider');
+    if (!sel) return;
+    const opts = platformUi().asrOptions;
+    sel.innerHTML = '';
+    for (const [val, label] of opts) {
+      const o = document.createElement('option');
+      o.value = val; o.textContent = label; sel.appendChild(o);
+    }
+    if (selected != null) {
+      const known = opts.some(([val]) => val === selected);
+      if (known) {
+        sel.value = selected;
+      } else if (platformId === 'windows' && selected === 'qwen3mlx') {
+        const o = document.createElement('option');
+        o.value = 'qwen3mlx';
+        o.textContent = '本地 Qwen3-ASR-0.6B（MLX，Windows 不支持，请改选）';
+        o.selected = true;
+        sel.appendChild(o);
+      } else {
+        sel.value = opts[0][0];
+      }
+    }
+  }
+  function applyPlatformUI(pf) {
+    platformId = (pf && pf.id === 'windows') ? 'windows' : 'macos';
+    const ui = platformUi();
+    if (pf) {
+      $('platformLine').textContent = `运行平台：${pf.name || (platformId === 'windows' ? 'Windows' : 'macOS')} · ${pf.helperName || ''}${pf.electron ? ' · Electron ' + pf.electron : ''}`;
+    }
+    $('asrNote').textContent = ui.asrNote;
+    $('hotwordsExtra').placeholder = ui.hotwordsPlaceholder;
+    $('taskPrompt').placeholder = ui.taskPlaceholder;
+    $('permNote').textContent = ui.permNote;
+    $('permMicName').textContent = ui.micName;
+    $('openMicPerm').textContent = ui.micBtn;
+    for (const el of document.querySelectorAll('.mac-only')) el.style.display = platformId === 'windows' ? 'none' : '';
+    for (const el of document.querySelectorAll('.win-only')) el.style.display = platformId === 'windows' ? '' : 'none';
+    setAsrOptions($('asrProvider').value || null);
+  }
 
   function applyCfg(c) {
     if (!c) return;
-    for (const k of FIELD_IDS) { if (c[k] != null) $(k).value = c[k]; }
+    setAsrOptions(c.asrProvider != null ? c.asrProvider : null);
+    for (const k of FIELD_IDS) { if (k === 'asrProvider') continue; if (c[k] != null) $(k).value = c[k]; }
     $('taskPrompt').value = c.taskPrompt || '';
     $('hotwordsEnabled').checked = c.hotwordsEnabled !== false;
     $('hotwordsIncludeApps').checked = c.hotwordsIncludeApps !== false;
@@ -334,16 +403,29 @@
   }
 
   async function refreshPerm() {
-    try {
-      const p = await window.dsapi.getPermissions();
-      const setp = (id, ok, extra) => { const el = $(id); if (!el) return; if (ok) { el.textContent = '已授权'; el.className = 'ok'; } else { el.textContent = '未授权' + (extra ? '（' + extra + '）' : ''); el.className = 'bad'; } };
-      setp('permScreen', p.screen === 'granted' || p.capturePreflight, p.screen);
-      setp('permAx', p.ax);
-      setp('permListen', p.listen);
-      setp('permMic', p.mic === 'granted', p.mic);
-    } catch (e) {
-      $('permScreen').textContent = '检测失败'; $('permScreen').className = 'bad';
+    let p;
+    try { p = await window.dsapi.getPermissions(); } catch (e) {
+      const el = $('permScreen'); if (el) { el.textContent = '检测失败'; el.className = 'bad'; }
+      return;
     }
+    if ((p.platform === 'windows' ? 'windows' : 'macos') !== platformId) {
+      applyPlatformUI({ id: p.platform === 'windows' ? 'windows' : 'macos' });
+    }
+    if (p.platform === 'windows') {
+      const micEl = $('permMic');
+      const okMic = p.mic === 'granted';
+      micEl.textContent = okMic ? '已授权' : '未授权';
+      micEl.className = okMic ? 'ok' : 'bad';
+      const elevEl = $('permElev');
+      elevEl.textContent = p.elevated ? '已提升（管理员）' : '标准权限（可选提升）';
+      elevEl.className = p.elevated ? 'ok' : 'warn';
+      return;
+    }
+    const setp = (id, ok, extra) => { const el = $(id); if (!el) return; if (ok) { el.textContent = '已授权'; el.className = 'ok'; } else { el.textContent = '未授权' + (extra ? '（' + extra + '）' : ''); el.className = 'bad'; } };
+    setp('permScreen', p.screen === 'granted' || p.capturePreflight, p.screen);
+    setp('permAx', p.ax);
+    setp('permListen', p.listen);
+    setp('permMic', p.mic === 'granted', p.mic);
   }
 
   $('saveBtn').onclick = async () => {
@@ -368,9 +450,11 @@
   window.dsapi.onInterjection((i) => addLog({ msg: '[插话] ' + i.text + '（第 ' + i.atStep + ' 步插入，累计 ' + i.count + ' 条）', level: 'user' }));
 
   (async () => {
+    let rt = null;
+    try { rt = await window.dsapi.getRuntime(); } catch (_) {}
+    applyPlatformUI(rt && rt.platform);
     applyCfg(await window.dsapi.getConfig());
     buildReqRows(num('maxSteps') || 50);
-    const rt = await window.dsapi.getRuntime();
     if (rt) {
       applyStatus(rt.status);
       if (rt.voice) applyVoiceEvent(rt.voice);
@@ -378,11 +462,16 @@
       if (note && rt.modelsDir) {
         const rootDir = rt.modelsDir.replace(/[\\/]models[\\/]?$/, '');
         note.textContent = rt.modelsOk
-          ? `独立模型包位置：${rt.modelsDir}（已检测到模型；每次启动前自动检测）`
-          : `独立模型包位置：${rt.modelsDir}（未检测到模型：请将 ${rt.modelPackage || 'DSDiveX-models-v0.1.0-macos-arm64.zip'} 解压到 ${rootDir}/，每次启动前自动检测）`;
+          ? (platformId === 'windows'
+            ? `本地模型目录：${rt.modelsDir}（已检测到本地 SenseVoice 模型；每次启动前自动检测）`
+            : `独立模型包位置：${rt.modelsDir}（已检测到模型；每次启动前自动检测）`)
+          : (platformId === 'windows'
+            ? `本地模型目录：${rt.modelsDir}（未检测到本地模型：可放入 sensevoice/model.int8.onnx 与 sensevoice/tokens.txt，或用 DSD_VOICE_MODELS 指定目录；未放置时默认使用云端 DeepSeek ASR）`
+            : `独立模型包位置：${rt.modelsDir}（未检测到模型：请将 ${rt.modelPackage || 'DSDiveX-models-v0.1.0-macos-arm64.zip'} 解压到 ${rootDir}/，每次启动前自动检测）`);
         note.style.color = rt.modelsOk ? '#7e96b8' : '#fbbf24';
       }
     }
+    refreshPerm();
   })();
 </script>
 </body>

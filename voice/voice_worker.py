@@ -24,12 +24,54 @@ import threading
 import time
 import wave
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:  # numpy is required at runtime; keep helper functions importable in tests
+    np = None
 
 
 def emit(obj):
     sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
     sys.stdout.flush()
+
+
+def watch_parent_exit(parent_pid, on_exit, poll_ms=500):
+    """Call on_exit when the parent process disappears.
+
+    Windows does not signal a child when its parent terminates, so open the
+    parent with SYNCHRONIZE and wait on the handle in a daemon thread; on POSIX
+    the existing os.getppid() re-parenting check is polled instead.
+    """
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        SYNCHRONIZE = 0x00100000
+        WAIT_OBJECT_0 = 0x00000000
+        WAIT_FAILED = 0xFFFFFFFF
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel32.WaitForSingleObject.restype = wintypes.DWORD
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        handle = kernel32.OpenProcess(SYNCHRONIZE, False, int(parent_pid))
+        if not handle:
+            # Parent already exited or is inaccessible: stop immediately.
+            on_exit()
+            return
+        try:
+            while True:
+                rc = kernel32.WaitForSingleObject(handle, int(poll_ms))
+                if rc == WAIT_OBJECT_0 or rc == WAIT_FAILED:
+                    on_exit()
+                    return
+        finally:
+            kernel32.CloseHandle(handle)
+    while os.getppid() == parent_pid:
+        time.sleep(poll_ms / 1000.0)
+    on_exit()
 
 
 def release_mlx():
@@ -337,15 +379,38 @@ def main():
         emit({"event": "ready", "device": str(sd.query_devices(kind="input").get("name", ""))})
 
     parent_pid = os.getppid()
+    parent_state = {"alive": True}
+
+    def _on_parent_exit():
+        parent_state["alive"] = False
+        try:
+            audio_q.put_nowait(None)
+        except Exception:
+            pass
+
+    if sys.platform == "win32":
+        threading.Thread(
+            target=watch_parent_exit, args=(parent_pid, _on_parent_exit),
+            daemon=True, name="parent-watch",
+        ).start()
+
+    def parent_gone():
+        if not parent_state["alive"]:
+            return True
+        if sys.platform != "win32" and os.getppid() != parent_pid:
+            parent_state["alive"] = False
+            return True
+        return False
+
     try:
         while not stopped:
-            if os.getppid() != parent_pid:
+            if parent_gone():
                 break
             try:
                 chunk = audio_q.get(timeout=0.5)
             except queue.Empty:
                 # 宿主(DSDiveX)异常退出时自动结束，避免孤儿进程继续占用麦克风
-                if os.getppid() != parent_pid:
+                if parent_gone():
                     break
                 continue
             if chunk is None:

@@ -93,6 +93,9 @@ func doInfo(_ obj: [String: Any]) -> [String: Any] {
     let cur = CGEvent(source: nil)?.location ?? .zero
     var out: [String: Any] = [
         "ok": true,
+        "platform": "macos",
+        "capabilities": ["capture", "input", "type", "key", "axtree", "axact", "windows", "tile", "arrange", "apps", "search", "panel", "quickstate", "perms"],
+        "scale_factor": NSScreen.main?.backingScaleFactor ?? 1.0,
         "frontmost": frontmost,
         "screens": screens,
         "cursor": ["x": cur.x, "y": cur.y],
@@ -1700,6 +1703,7 @@ func handle(_ line: String) {
         }
         emitResponse(id, ["ok": ok])
     case "trusted": emitResponse(id, ["ok": true, "trusted": AXIsProcessTrusted(), "screen_recording": CGPreflightScreenCaptureAccess()])
+    case "capabilities": emitResponse(id, ["ok": true, "platform": "macos", "version": 1, "capabilities": ["capture", "input", "type", "key", "axtree", "axact", "windows", "tile", "arrange", "apps", "search", "panel", "quickstate", "perms"]])
     case "quit": emitResponse(id, ["ok": true]); exit(0)
     default: emitResponse(id, ["ok": false, "error": "unknown"])
     }

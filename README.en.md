@@ -45,7 +45,7 @@ DSDiveX is a voice-driven GUI computer-use agent. It drives your computer throug
 **Built around DeepSeek's fast response when thinking is disabled (`thinking: { type: 'disabled' }`).**
 
 - Version: `0.1.0`
-- Stack: Electron 38 + Swift native helper + Python voice worker (current release is an arm64 build; **Windows support is planned**)
+- Stack: Electron 38 + native helper (Swift on macOS, C#/.NET on Windows) + Python voice worker (macOS release is an arm64 build; the **first Windows edition runs from source**, see §16.4)
 - **Honest note**: this is a first release with many rough edges still to smooth out. Planned work includes faster first-step response, multi-provider support (not limited to DeepSeek), UI improvements, Windows support, and multilingual support — plus more modes and features. I hope DSDiveX has a long road ahead.
 - **Contributions are welcome** — come build it with us.
 
@@ -347,7 +347,7 @@ Worker emits `final` → `VoiceService.onFinal` → `agent.submitUserInput()`:
 | `maxTokens` / `planMaxTokens` | 192 / 1600 | Execution / planning output cap |
 | `temperature` | 0 | |
 | `voiceEnabled` | true | |
-| `asrProvider` | `qwen3mlx` | Or `deepseek` |
+| `asrProvider` | macOS `qwen3mlx`; Windows `sensevoice` (when local SenseVoice model is present) or `deepseek` | One of `qwen3mlx` (macOS MLX only) / `sensevoice` (local ONNX) / `deepseek` (cloud) |
 | `asrBaseUrl` / `asrApiKey` | `''` | Inherit main config when empty (cloud only) |
 | `hotwordsEnabled` / `hotwordsIncludeApps` / `hotwordsExtra` | true / true / `''` | Hotwords |
 | `permsOnboarded` | false | First-launch permissions guide flag |
@@ -361,10 +361,12 @@ When ASR-related fields change, the voice process **restarts automatically after
 
 | Permission | Why DSDiveX needs it |
 |---|---|
-| Screen Recording | ScreenCaptureKit captures |
-| Accessibility | CGEvent mouse/keyboard injection, AX tree and actions |
-| Input Monitoring | Global double-Esc listener |
+| Screen Recording | ScreenCaptureKit captures (macOS only) |
+| Accessibility | CGEvent mouse/keyboard injection, AX tree and actions (macOS only) |
+| Input Monitoring | Global double-Esc listener (macOS only) |
 | Microphone | Continuous voice listening |
+
+The first Windows edition does not require Screen Recording / Accessibility / Input Monitoring (reported as not applicable); its permissions window shows only microphone privacy access and optional elevation status, and buttons open `ms-settings:privacy`.
 
 ---
 
@@ -406,12 +408,15 @@ The app is **ad-hoc signed** (`com.dsdivex.mac`, with a designated requirement i
 | `DSD_VOICE_DRYRUN` | Print transcripts without submitting them to the agent |
 | `DSD_VOICE_MAX_CONTEXT` | Override the voice context budget (minimum 512) |
 | `DSD_VOICE_PYTHON` / `DSD_VOICE_MODELS` | Specify Python interpreter / model directory |
+| `DSD_HELPER_PATH` | Override native helper path (defaults to `native/helper` on macOS or `native/helper.exe` on Windows) |
 | `DSD_CAPTURE_RAW` | Lossless full-resolution PNG capture, no rulers or pointer |
 | `DSD_SAVE_IMAGES` | Save each step's screenshot to `runs/debug/` |
 | `DSD_AUTOSTART` / `DSD_TEST_INTERJECT` / `DSD_EXIT_AFTER` | Automated smoke tests |
 | `DSD_DIAG` / `DSD_SHOW_PERMS` | Permissions and window diagnostics |
 
-Python runtime lookup order: `DSD_VOICE_PYTHON` → bundled `Contents/Resources/python` → `mac/.venv` → system Python.
+Python runtime lookup order:
+- macOS: `DSD_VOICE_PYTHON` → bundled `Contents/Resources/python` → `mac/.venv` → system Python.
+- Windows: `DSD_VOICE_PYTHON` → packaged runtime `resources/python/python.exe` → repo `.venv\Scripts\python.exe` → parent-directory `.venv\Scripts\python.exe` → `py` launcher → `python.exe` / `python` on PATH.
 
 ---
 
@@ -499,7 +504,7 @@ For users who just want to **run it right away** (current arm64 build).
 
 ## 16. Running from Source
 
-For developers who want to **modify the code / build their own package**. Prerequisites for the current arm64 build: Node.js + npm, a Swift toolchain, Python 3.12.
+For developers who want to **modify the code / build their own package**. Prerequisites: Node.js + npm; on macOS (Apple Silicon) a Swift toolchain, on Windows the .NET SDK; Python 3.12 for voice features.
 
 ### 16.1 Install dependencies
 
@@ -536,6 +541,35 @@ Startup is the same as the packaged app: permission onboarding → enter API key
 ```
 
 The packaging scripts ad-hoc sign the app (`com.dsdivex.mac`); it is not notarized, so Gatekeeper will block the first launch on other machines. For quick code iterations, copy changed files into `dist/DSDiveX.app/Contents/Resources/app/` and re-sign instead of rebuilding everything; see §12.
+
+### 16.4 Running from source on Windows (first edition)
+
+There is no installer in the first Windows edition; run it from source:
+
+```powershell
+# From the repository root
+npm install
+
+# Build the Windows helper (requires the .NET SDK)
+dotnet publish native/windows/DsdHelper.csproj -c Release -o native/windows/bin
+
+# main.js looks for native/helper.exe by default: copy the build output, or set DSD_HELPER_PATH
+copy native\windows\bin\helper.exe native\helper.exe
+# or: $env:DSD_HELPER_PATH = "$PWD\native\windows\bin\helper.exe"
+
+# (Optional) local voice environment
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install numpy onnxruntime sounddevice
+
+npm start
+```
+
+- If the helper is missing, startup logs the expected path and the `dotnet publish` command instead of crashing silently.
+- Voice defaults on Windows: if `models\sensevoice\model.int8.onnx` and `models\sensevoice\tokens.txt` exist, the local ONNX SenseVoice engine is used; otherwise cloud DeepSeek ASR (API key required in Settings). Point `DSD_VOICE_MODELS` at another model directory if needed. MLX (`qwen3mlx`) is unsupported on Windows: legacy config is migrated once with a warning, and explicitly selecting `qwen3mlx` fails loudly while listing the local ONNX and cloud options.
+- Config and run logs go to Electron userData (`config.json` and `runs/` under `%APPDATA%\dsdivex-mac\`); startup errors are written to `dsd_main_error.log` in the system temp directory.
+- Permissions: the Windows permissions window shows microphone privacy access and elevation status, with buttons opening `ms-settings:privacy`; the tray loads `build\DSDiveX.ico` / `build\icon.ico` first and falls back to a text label.
+- Daily usage, no-microphone startup and known limitations: [SOP.md](SOP.md).
+- Deferred in the first edition: UI Automation tree/actions, Start search, Quick Settings, tiling/arrange, BitBlt fallback and raw capture, installer/packaging, signing, bundled model, Windows CI and a full DPI matrix.
 
 ---
 

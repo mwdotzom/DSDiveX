@@ -6,6 +6,9 @@ models/
 
 # 编译产物（源码在 native/helper.swift、scripts/make_icon.swift）
 native/helper
+native/helper.exe
+native/windows/bin/
+native/windows/obj/
 build/make_icon
 
 # Python 缓存
@@ -14,3 +17,6 @@ __pycache__/
 
 # macOS
 .DS_Store
+
+# Pi task logs
+.pi/

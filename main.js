@@ -1,15 +1,17 @@
 'use strict';
 const fsErr = require('fs');
-const _errLog = '/tmp/dsd_main_error.log';
+const path = require('path');
+const os = require('os');
+const { platformId, profile, helperBuildHint } = require('./lib/platform');
+const _errLog = path.join(os.tmpdir(), 'dsd_main_error.log');
 process.on('uncaughtException', (e) => { try { fsErr.appendFileSync(_errLog, 'UNCAUGHT ' + ((e && e.stack) || e) + '\n'); } catch (_) {} console.error(e); });
 process.on('unhandledRejection', (e) => { try { fsErr.appendFileSync(_errLog, 'UNHANDLED ' + ((e && e.stack) || e) + '\n'); } catch (_) {} console.error(e); });
-const { app, BrowserWindow, ipcMain, screen, shell, systemPreferences, Tray, Menu, nativeImage } = require('electron');
-const path = require('path');
+const { app, BrowserWindow, ipcMain, screen, shell, systemPreferences, Tray, Menu, nativeImage, dialog } = require('electron');
 const fs = require('fs');
 const { NativeHelper } = require('./lib/native');
 const { GlowWindow } = require('./lib/glowWindow');
 const { AnnotationWindow } = require('./lib/annotationWindow');
-const { VoiceService } = require('./lib/voice');
+const { VoiceService, voiceModelManifest, checkVoiceModels, voiceModelDirs, defaultAsrProvider, migrateWindowsAsrProvider, unsupportedAsrProviderMessage } = require('./lib/voice');
 const { buildHotwords, HOTWORD_LIMIT } = require('./lib/hotwords');
 const { Agent, DEFAULT_TASK_PROMPT } = require('./lib/agent');
 
@@ -28,8 +30,9 @@ const DEFAULT_CFG = {
   temperature: 0,
   mock: false,
   voiceEnabled: true,
-  // 语音识别：qwen3mlx=本地 Qwen3-ASR-0.6B（MLX，默认）；deepseek=云端 DeepSeek ASR（/v1/tools/asr）；sensevoice=本地旧模型
-  asrProvider: 'qwen3mlx',
+  // 语音识别：qwen3mlx=本地 Qwen3-ASR-0.6B（MLX，macOS 默认）；deepseek=云端 DeepSeek ASR（/v1/tools/asr）；sensevoice=本地 ONNX SenseVoice（Windows 检测到模型时默认）
+  asrProvider: process.platform === 'win32' ? 'deepseek' : 'qwen3mlx',
+  asrProviderMigratedWin: false,
   asrBaseUrl: '',   // 留空沿用 baseUrl（仅云端）
   asrApiKey: '',    // 留空沿用 apiKey（仅云端）
   // 本地 Qwen3-ASR 热词上下文（上限 180 条）
@@ -40,11 +43,38 @@ const DEFAULT_CFG = {
 };
 
 function normAsrProvider(v) {
-  // 仅保留本地 Qwen3-ASR（MLX）与云端 DeepSeek ASR；旧值 local / sensevoice 一律迁移到 Qwen3-ASR
-  return String(v || '').toLowerCase() === 'deepseek' ? 'deepseek' : 'qwen3mlx';
+  // macOS 保留本地 Qwen3-ASR（MLX）与云端 DeepSeek ASR；Windows 保留 sensevoice/deepseek（qwen3mlx 会在启动时报不支持）
+  const s = String(v || '').toLowerCase();
+  if (process.platform === 'win32') {
+    if (s === 'deepseek' || s === 'sensevoice' || s === 'qwen3mlx') return s;
+    return defaultAsrProvider({ platform: process.platform, root: __dirname, modelsDir: localModelsDir(), resourcesPath: process.resourcesPath });
+  }
+  return s === 'deepseek' ? 'deepseek' : 'qwen3mlx';
+}
+
+function mediaAccessStatus(kind) {
+  try {
+    if (process.platform === 'darwin' || process.platform === 'win32') {
+      const s = systemPreferences.getMediaAccessStatus(kind);
+      if (s) return s;
+    }
+  } catch (_) {}
+  return 'unknown';
+}
+async function askMediaAccess(kind) {
+  try { if (process.platform === 'darwin') await systemPreferences.askForMediaAccess(kind); } catch (_) {}
+}
+function privacyPaneUrl(which) {
+  if (process.platform !== 'darwin') return 'ms-settings:privacy';
+  let pane = 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture';
+  if (which === 'ax') pane = 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility';
+  if (which === 'mic') pane = 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone';
+  if (which === 'listen') pane = 'x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent';
+  return pane;
 }
 
 let cfg = Object.assign({}, DEFAULT_CFG);
+let asrMigrationWarning = '';
 let helper, agent, glow, annotation, voice, tray;
 let settingsWin = null, indicatorWin = null, permWin = null;
 let lastVoiceState = { state: 'starting', message: '语音加载中…' };
@@ -53,26 +83,21 @@ let lastVoiceState = { state: 'starting', message: '语音加载中…' };
 const MODEL_PKG_NAME = 'DSDiveX-models-v0.1.0-macos-arm64.zip';
 const MODEL_ROOT_NAME = 'DSDiveXMODLE';
 const LOCAL_MODEL_SUBDIR = 'Qwen3-ASR-0.6B-bf16';
-const LOCAL_MODEL_FILES = [
-  'Qwen3-ASR-0.6B-bf16/config.json',
-  'Qwen3-ASR-0.6B-bf16/model.safetensors',
-  'Qwen3-ASR-0.6B-bf16/generation_config.json',
-  'Qwen3-ASR-0.6B-bf16/preprocessor_config.json',
-  'Qwen3-ASR-0.6B-bf16/tokenizer_config.json',
-  'Qwen3-ASR-0.6B-bf16/chat_template.json',
-  'Qwen3-ASR-0.6B-bf16/vocab.json',
-  'Qwen3-ASR-0.6B-bf16/merges.txt',
-  'silero_vad.onnx',
-];
+const LOCAL_MODEL_FILES = voiceModelManifest('qwen3mlx');
 function localModelExtractDir() { return path.join(app.getPath('documents'), MODEL_ROOT_NAME); }
 function localModelsDir() { return path.join(localModelExtractDir(), 'models'); }
-function checkLocalModels() {
-  const dir = localModelsDir();
-  const missing = LOCAL_MODEL_FILES.filter((rel) => { try { return !fs.existsSync(path.join(dir, rel)); } catch (_) { return true; } });
-  return { dir, ok: missing.length === 0, missing };
+function localModelDirs() {
+  return voiceModelDirs({ root: __dirname, modelsDir: localModelsDir(), resourcesPath: process.resourcesPath, env: process.env });
+}
+function checkLocalModels(provider = 'qwen3mlx') {
+  const check = checkVoiceModels({ provider, modelsDirs: localModelDirs() });
+  return { dir: check.dir || localModelsDir(), provider: check.provider, ok: check.ok, missing: check.missing };
 }
 function modelMissingMessage(mc) {
   const miss = mc && mc.missing && mc.missing.length ? `，缺少：${mc.missing.join('、')}` : '';
+  if (process.platform === 'win32') {
+    return `未找到本地语音模型（${mc.dir}）${miss}。Windows 第一版可把 SenseVoice ONNX 模型放到 ${localModelsDir()}（需包含 sensevoice/model.int8.onnx 与 sensevoice/tokens.txt），或改用云端 DeepSeek ASR`;
+  }
   return `未找到本地语音模型（${mc.dir}）${miss}。请下载独立模型包 ${MODEL_PKG_NAME} 并解压到 ${localModelExtractDir()}/（解压后应得到 models/Qwen3-ASR-0.6B-bf16 与 models/silero_vad.onnx）`;
 }
 
@@ -90,16 +115,18 @@ function loadCfg() {
         if (fs.existsSync(legacy)) {
           fs.mkdirSync(path.dirname(p), { recursive: true });
           fs.copyFileSync(legacy, p);
-          fs.chmodSync(p, 0o600);
+          if (process.platform !== 'win32') { try { fs.chmodSync(p, 0o600); } catch (_) {} }
           break;
         }
       } catch (_) {}
     }
   }
   let changed = false;
+  const winAsrOpts = { platform: process.platform, root: __dirname, modelsDir: localModelsDir(), resourcesPath: process.resourcesPath };
   try {
     const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
-    cfg = Object.assign({}, DEFAULT_CFG, raw);
+    const rawObj = raw && typeof raw === 'object' ? raw : {};
+    cfg = Object.assign({}, DEFAULT_CFG, rawObj);
     // migrate old defaults: 25 -> 50 steps, 48 -> >=192 output tokens, 6 -> 24 history window
     if (Number(cfg.maxSteps) === 25) { cfg.maxSteps = 50; changed = true; }
     if (Number(cfg.maxTokens) < 160) { cfg.maxTokens = 192; changed = true; }
@@ -111,9 +138,32 @@ function loadCfg() {
     // built-in task page removed
     if ('useTaskPage' in cfg) { delete cfg.useTaskPage; changed = true; }
     if (String(cfg.taskPrompt || '').includes('仓库分拣终端')) { cfg.taskPrompt = ''; changed = true; }
-    if (cfg.asrProvider !== normAsrProvider(cfg.asrProvider)) { cfg.asrProvider = normAsrProvider(cfg.asrProvider); changed = true; }
-  } catch (_) { cfg = Object.assign({}, DEFAULT_CFG); }
-  if (changed) { try { fs.writeFileSync(p, JSON.stringify(cfg, null, 2)); fs.chmodSync(p, 0o600); } catch (_) {} }
+    if (process.platform === 'win32') {
+      if (!Object.prototype.hasOwnProperty.call(rawObj, 'asrProvider')) {
+        cfg.asrProvider = defaultAsrProvider(winAsrOpts);
+        changed = true;
+      } else {
+        const mig = migrateWindowsAsrProvider(cfg, winAsrOpts);
+        if (mig && mig.changed) {
+          cfg.asrProvider = mig.provider;
+          cfg.asrProviderMigratedWin = true;
+          changed = true;
+          asrMigrationWarning = mig.warning;
+          console.warn('[voice] ' + mig.warning);
+        }
+      }
+    }
+    const normProvider = normAsrProvider(cfg.asrProvider);
+    if (cfg.asrProvider !== normProvider) { cfg.asrProvider = normProvider; changed = true; }
+  } catch (_) {
+    cfg = Object.assign({}, DEFAULT_CFG);
+    if (process.platform === 'win32') cfg.asrProvider = defaultAsrProvider(winAsrOpts);
+  }
+  if (changed) {
+    try { fs.mkdirSync(path.dirname(p), { recursive: true }); } catch (_) {}
+    try { fs.writeFileSync(p, JSON.stringify(cfg, null, 2)); } catch (_) {}
+    if (process.platform !== 'win32') { try { fs.chmodSync(p, 0o600); } catch (_) {} }
+  }
 }
 function saveCfg(patch) {
   const prevAsr = asrSnapshot();
@@ -136,6 +186,7 @@ function saveCfg(patch) {
   next.permsOnboarded = !!next.permsOnboarded;
   next.taskPrompt = String(next.taskPrompt == null ? '' : next.taskPrompt).slice(0, 500);
   next.asrProvider = normAsrProvider(next.asrProvider);
+  next.asrProviderMigratedWin = !!next.asrProviderMigratedWin;
   next.asrBaseUrl = String(next.asrBaseUrl == null ? '' : next.asrBaseUrl).trim().slice(0, 300);
   next.asrApiKey = String(next.asrApiKey == null ? '' : next.asrApiKey).trim().slice(0, 200);
   next.hotwordsEnabled = next.hotwordsEnabled !== false;
@@ -193,6 +244,7 @@ async function collectHotwords(c, opts = {}) {
     enabled: c.hotwordsEnabled !== false,
     includeApps: c.hotwordsIncludeApps !== false,
     limit: HOTWORD_LIMIT,
+    platform: process.platform,
   });
 }
 
@@ -201,21 +253,32 @@ async function startVoice(muteMs) {
   const seq = ++voiceStartSeq;
   let asr;
   try { asr = JSON.parse(asrSnapshot()); } catch (_) { asr = { provider: 'qwen3mlx', baseUrl: 'https://api.deepseek.com', apiKey: '' }; }
-  if (asr.provider === 'qwen3mlx') {
-    const mc = checkLocalModels();
+  const unsupported = unsupportedAsrProviderMessage(asr.provider, process.platform);
+  if (unsupported) {
+    console.log('[voice] ' + unsupported);
+    try { if (agent) agent.log(unsupported, 'error'); } catch (_) {}
+    lastVoiceState = { state: 'error', message: unsupported };
+    broadcast('voice', lastVoiceState);
+    return;
+  }
+  if (asr.provider === 'qwen3mlx' || asr.provider === 'sensevoice') {
+    const mc = checkLocalModels(asr.provider);
     if (!mc.ok) {
       const msg = modelMissingMessage(mc);
       console.log('[models] ' + msg);
       try { if (agent) agent.log(msg, 'warn'); } catch (_) {}
-      lastVoiceState = { state: 'error', message: '未找到语音模型包，请解压到 ' + mc.dir };
+      const summary = process.platform === 'win32' ? '未找到本地语音模型，请检查 ' + mc.dir : '未找到语音模型包，请解压到 ' + mc.dir;
+      lastVoiceState = { state: 'error', message: summary };
       broadcast('voice', lastVoiceState);
       return;
     }
-    const hw = await collectHotwords(cfg, { log: true });
-    if (seq !== voiceStartSeq) return;
-    asr.hotwords = hw.context;
-    asr.hotwordCount = hw.terms.length;
-    console.log(`[voice] 热词 ${hw.terms.length}/${hw.limit}（App ${hw.counts.apps} / 内置 ${hw.counts.dev + hw.counts.sys} / 附加 ${hw.counts.extra}）${hw.truncated ? `，超出上限已截断 ${hw.truncated} 条` : ''}`);
+    if (asr.provider === 'qwen3mlx') {
+      const hw = await collectHotwords(cfg, { log: true });
+      if (seq !== voiceStartSeq) return;
+      asr.hotwords = hw.context;
+      asr.hotwordCount = hw.terms.length;
+      console.log(`[voice] 热词 ${hw.terms.length}/${hw.limit}（App ${hw.counts.apps} / 内置 ${hw.counts.dev + hw.counts.sys} / 附加 ${hw.counts.extra}）${hw.truncated ? `，超出上限已截断 ${hw.truncated} 条` : ''}`);
+    }
   }
   if (voice.running) return;
   try { voice.start({ muteMs: Math.max(0, Math.round(Number(muteMs) || 0)), asr }); }
@@ -257,35 +320,52 @@ function createIndicatorWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
   });
   indicatorWin.setIgnoreMouseEvents(true);
-  indicatorWin.setAlwaysOnTop(true, 'screen-saver');
-  indicatorWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  if (process.platform === 'win32') { try { indicatorWin.setContentProtection(true); } catch (_) {} }
+  try { indicatorWin.setAlwaysOnTop(true, 'screen-saver'); } catch (_) { try { indicatorWin.setAlwaysOnTop(true); } catch (_) {} }
+  try { indicatorWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch (_) {}
   indicatorWin.loadFile(path.join(__dirname, 'src', 'indicator.html'));
   indicatorWin.on('closed', () => { indicatorWin = null; });
+}
+
+function trayIconCandidates(platform) {
+  const dir = path.join(__dirname, 'build');
+  const names = platform === 'win32'
+    ? ['DSDiveX.ico', 'icon.ico', 'DSDiveX.png', 'icon.png', 'DSDiveX.icns', 'icon.icns']
+    : ['DSDiveX.icns', 'icon.icns', 'DSDiveX.png', 'icon.png'];
+  return names.map((n) => path.join(dir, n));
+}
+
+function buildTrayMenu() {
+  return Menu.buildFromTemplate([
+    { label: '打开设置…', click: () => openSettingsWindow() },
+    { label: '权限检查…', click: () => openPermissionsWindow(true) },
+    { type: 'separator' },
+    { label: '退出 DSDiveX', click: () => app.quit() },
+  ]);
 }
 
 function createTray() {
   try {
     let img = nativeImage.createEmpty();
-    for (const p of [path.join(__dirname, 'build', 'DSDiveX.icns'), path.join(__dirname, 'build', 'icon.icns')]) {
-      try { if (fs.existsSync(p)) { const i = nativeImage.createFromPath(p); if (!i.isEmpty()) { img = i.resize({ width: 18, height: 18 }); break; } } } catch (_) {}
+    for (const p of trayIconCandidates(process.platform)) {
+      try {
+        if (!fs.existsSync(p)) continue;
+        const i = nativeImage.createFromPath(p);
+        if (i && !i.isEmpty()) { img = i.resize({ width: 18, height: 18 }); break; }
+      } catch (_) {}
     }
     tray = new Tray(img);
-    if (img.isEmpty()) tray.setTitle('D');
-    tray.setToolTip('DSDiveX · 语音监听中');
-    const menu = Menu.buildFromTemplate([
-      { label: '打开设置…', click: () => openSettingsWindow() },
-      { label: '权限检查…', click: () => openPermissionsWindow(true) },
-      { type: 'separator' },
-      { label: '退出 DSDiveX', click: () => app.quit() },
-    ]);
-    tray.setContextMenu(menu);
+    const iconMissing = !img || img.isEmpty();
+    if (iconMissing) { try { tray.setTitle('D'); } catch (_) {} }
+    tray.setToolTip(iconMissing ? 'DSDiveX（无图标文件）' : 'DSDiveX · 语音监听中');
+    tray.setContextMenu(buildTrayMenu());
   } catch (e) { console.error('tray create failed', e); }
 }
 
 function openPermissionsWindow(force) {
   if (permWin && !permWin.isDestroyed()) { try { permWin.show(); permWin.focus(); } catch (_) {} return; }
   permWin = new BrowserWindow({
-    width: 600, height: 470, resizable: false, minimizable: false, maximizable: false,
+    width: 600, height: 500, resizable: false, minimizable: false, maximizable: false,
     title: 'DSDiveX · 权限检查',
     backgroundColor: '#0a1020',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
@@ -296,25 +376,50 @@ function openPermissionsWindow(force) {
 }
 
 async function getAllPerms() {
-  let screenStatus = 'unknown', micStatus = 'unknown';
-  try { screenStatus = systemPreferences.getMediaAccessStatus('screen'); } catch (_) {}
-  try { micStatus = systemPreferences.getMediaAccessStatus('microphone'); } catch (_) {}
-  let ax = false, sr = false, listen = false;
-  try { const t = await helper.perms(); ax = !!t.ax; sr = !!t.screen; listen = !!t.listen; } catch (_) {}
+  const platform = platformId(process.platform);
+  const win = platform === 'windows';
+  const screenStatus = mediaAccessStatus('screen');
+  const micStatus = mediaAccessStatus('microphone');
+  let ax = false, sr = false, listen = false, elevated = false, micHelper = null, helperOk = false;
+  try {
+    const t = await helper.perms();
+    if (t && typeof t === 'object') {
+      helperOk = true;
+      ax = !!t.ax; sr = !!t.screen; listen = !!t.listen;
+      if (t.mic != null) micHelper = !!t.mic;
+      elevated = !!t.elevated;
+    }
+  } catch (_) {}
+  if (win) {
+    const mic = micHelper != null ? micHelper : (micStatus === 'granted');
+    return {
+      platform, screen: null, ax: null, listen: null,
+      notApplicable: { screen: true, ax: true, listen: true },
+      mic, elevated, all: mic,
+      raw: { screenStatus, micStatus, sr, ax, listen, mic: micHelper, elevated, helperOk },
+    };
+  }
   const screen = screenStatus === 'granted' || sr;
   const mic = micStatus === 'granted';
-  return { screen, ax, listen, mic, all: screen && ax && listen && mic, raw: { screenStatus, micStatus, sr, ax, listen } };
+  return {
+    platform, screen, ax, listen, mic,
+    notApplicable: { screen: false, ax: false, listen: false },
+    elevated: false, all: screen && ax && listen && mic,
+    raw: { screenStatus, micStatus, sr, ax, listen, helperOk },
+  };
 }
 
 async function requestPerm(which) {
   try {
-    if (which === 'mic' || which === 'all') { try { await systemPreferences.askForMediaAccess('microphone'); } catch (_) {} }
-    if (which !== 'mic') { try { await helper.requestPerms(); } catch (_) {} }
-    if (which === 'screen') shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
-    if (which === 'ax') shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility');
-    if (which === 'listen') shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent');
-    if (which === 'all') {
-      shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
+    if (which === 'mic' || which === 'all') await askMediaAccess('microphone');
+    if (which !== 'mic' && process.platform === 'darwin') { try { await helper.requestPerms(); } catch (_) {} }
+    if (process.platform === 'darwin') {
+      if (which === 'screen') shell.openExternal(privacyPaneUrl('screen'));
+      if (which === 'ax') shell.openExternal(privacyPaneUrl('ax'));
+      if (which === 'listen') shell.openExternal(privacyPaneUrl('listen'));
+      if (which === 'all') shell.openExternal(privacyPaneUrl('screen'));
+    } else {
+      shell.openExternal(privacyPaneUrl(which));
     }
   } catch (e) { console.error('[perms] request failed', e); }
   return getAllPerms();
@@ -325,7 +430,7 @@ async function requestPerm(which) {
 async function onboardPermissions() {
   if (!cfg.permsOnboarded) {
     try { await helper.requestPerms(); } catch (_) {}
-    try { await systemPreferences.askForMediaAccess('microphone'); } catch (_) {}
+    await askMediaAccess('microphone');
   }
   const p = await getAllPerms();
   console.log('[perms] status', JSON.stringify(p.raw), 'all=', p.all, 'onboarded=', cfg.permsOnboarded);
@@ -362,7 +467,9 @@ function setupIpc() {
     } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
   });
   ipcMain.handle('runtime:get', () => {
-    const mc = checkLocalModels();
+    const modelProvider = process.platform === 'win32' ? 'sensevoice' : 'qwen3mlx';
+    const mc = checkLocalModels(modelProvider);
+    const prof = profile(process.platform);
     return {
       status: agent ? agent.statusObj : { state: 'idle', message: '待机' },
       running: agent ? agent.running : false,
@@ -370,7 +477,17 @@ function setupIpc() {
       voice: lastVoiceState,
       modelsDir: mc.dir,
       modelsOk: mc.ok,
+      modelsProvider: modelProvider,
       modelPackage: MODEL_PKG_NAME,
+      asrProvider: normAsrProvider(cfg.asrProvider),
+      platform: {
+        id: platformId(process.platform),
+        name: prof.name,
+        helperName: prof.helperName,
+        helperBuildHint: helperBuildHint(process.platform),
+        electron: process.versions.electron || '',
+        node: process.versions.node || '',
+      },
     };
   });
   ipcMain.handle('interject', (_e, text) => {
@@ -386,42 +503,57 @@ function setupIpc() {
   });
   ipcMain.handle('run:stop', () => { if (agent) agent.stop(); return { ok: true }; });
   ipcMain.handle('perm:get', async () => {
-    let screenStatus = 'unknown';
-    try { screenStatus = systemPreferences.getMediaAccessStatus('screen'); } catch (_) {}
-    let micStatus = 'unknown';
-    try { micStatus = systemPreferences.getMediaAccessStatus('microphone'); } catch (_) {}
-    let ax = false, sr = false, listen = false;
-    try { const t = await helper.perms(); ax = !!t.ax; sr = !!t.screen; listen = !!t.listen; } catch (_) {}
-    return { screen: screenStatus, ax, capturePreflight: sr, listen, mic: micStatus };
+    const p = await getAllPerms();
+    if (p.platform === 'windows') {
+      return {
+        platform: p.platform,
+        screen: 'not-applicable',
+        ax: false,
+        capturePreflight: true,
+        listen: false,
+        mic: p.mic ? 'granted' : 'denied',
+        elevated: p.elevated,
+        notApplicable: p.notApplicable,
+      };
+    }
+    return {
+      platform: p.platform,
+      screen: mediaAccessStatus('screen'),
+      ax: p.ax,
+      capturePreflight: !!(p.raw && p.raw.sr),
+      listen: p.listen,
+      mic: mediaAccessStatus('microphone'),
+      elevated: false,
+      notApplicable: p.notApplicable,
+    };
   });
   ipcMain.handle('perm:getAll', async () => getAllPerms());
   ipcMain.handle('perm:request', async (_e, which) => requestPerm(which));
   ipcMain.handle('perm:closeWin', () => { if (permWin && !permWin.isDestroyed()) permWin.close(); });
-  ipcMain.handle('perm:open', (_e, which) => {
-    let pane = 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture';
-    if (which === 'ax') pane = 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility';
-    if (which === 'mic') pane = 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone';
-    if (which === 'listen') pane = 'x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent';
-    return shell.openExternal(pane);
-  });
+  ipcMain.handle('perm:open', (_e, which) => shell.openExternal(privacyPaneUrl(which)));
 }
 
 app.whenReady().then(async () => {
   loadCfg();
   // 软件启动前检测指定位置的独立模型包（userData/models）
-  const mcStart = checkLocalModels();
-  if (mcStart.ok) {
-    console.log(`[models] 启动前检测：已在 ${mcStart.dir} 找到本地语音模型`);
-  } else {
-    console.log('[models] 启动前检测：' + modelMissingMessage(mcStart));
-    if (normAsrProvider(cfg.asrProvider) === 'qwen3mlx') {
-      lastVoiceState = { state: 'error', message: '未找到语音模型包，请解压到 ' + mcStart.dir };
+  const providerStart = normAsrProvider(cfg.asrProvider);
+  if (providerStart === 'qwen3mlx' || providerStart === 'sensevoice') {
+    const mcStart = checkLocalModels(providerStart);
+    if (mcStart.ok) {
+      console.log(`[models] 启动前检测：已在 ${mcStart.dir} 找到本地语音模型（${providerStart}）`);
+    } else {
+      console.log('[models] 启动前检测：' + modelMissingMessage(mcStart));
+      const summary = process.platform === 'win32' ? '未找到本地语音模型，请检查 ' + mcStart.dir : '未找到语音模型包，请解压到 ' + mcStart.dir;
+      lastVoiceState = { state: 'error', message: summary };
     }
   }
   const excludeOwners = ['Electron', 'dsdivex-mac', 'DSDiveX'];
 
-  helper = new NativeHelper();
-  helper.start();
+  helper = new NativeHelper({ platform: process.platform });
+  try { helper.start(); } catch (e) {
+    console.error('[helper] ' + e.message);
+    try { dialog.showErrorBox('DSDiveX native helper missing', e.message); } catch (_) {}
+  }
   helper.onEvent((ev) => {
     if (ev && ev.event === 'double_esc') {
       if (agent && agent.running) {
@@ -437,6 +569,7 @@ app.whenReady().then(async () => {
     cfg, helper, logDir: path.join(app.getPath('userData'), 'runs'),
     excludePid: process.pid, excludeOwners,
   });
+  if (asrMigrationWarning) { try { agent.log(asrMigrationWarning, 'warn'); asrMigrationWarning = ''; } catch (_) {} }
 
   annotation = new AnnotationWindow({ log: (m) => console.log('[annotation]', m) });
 
@@ -478,9 +611,10 @@ app.whenReady().then(async () => {
 
   if (cfg.voiceEnabled !== false && !process.env.DSD_NO_VOICE) {
     (async () => {
-      try { await systemPreferences.askForMediaAccess('microphone'); } catch (_) {}
+      try { await askMediaAccess('microphone'); } catch (_) {}
       // 启动音播放期间不监听麦克风：把剩余时长交给语音 worker 延后开流，避免录到启动音自我触发
-      const muteMs = glow && glow.soundRemainingMs ? Math.ceil(glow.soundRemainingMs() + 250) : 0;
+      const chimeRemain = glow && glow.soundRemainingMs ? glow.soundRemainingMs() : 0;
+      const muteMs = chimeRemain > 0 ? Math.ceil(chimeRemain + 250) : 0;
       if (muteMs > 0) console.log(`[voice] 启动音播放中，语音监听延后 ${muteMs}ms`);
       try { startVoice(muteMs); } catch (e) { console.error('voice start failed', e); }
     })();
@@ -491,7 +625,7 @@ app.whenReady().then(async () => {
   // dev/automation hooks
   if (process.env.DSD_DIAG) {
     setTimeout(async () => {
-      try { console.log('[diag] screen perm:', systemPreferences.getMediaAccessStatus('screen')); } catch (e) { console.log('[diag] perm err', e.message); }
+      try { console.log('[diag] screen perm:', mediaAccessStatus('screen')); } catch (e) { console.log('[diag] perm err', e.message); }
       for (let i = 0; i < 6; i++) {
         try { const info = await helper.info(process.pid, excludeOwners); console.log('[diag] info:', JSON.stringify(info).slice(0, 700)); } catch (e) { console.log('[diag] info err', e.message); }
         await new Promise((r) => setTimeout(r, 500));

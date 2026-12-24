@@ -40,8 +40,7 @@
  **利用 DeepSeek 的 LLM 调用关闭思考后响应极快的优势构建。**
 
 - 版本：`0.1.0`
-- 平台：macOS（Apple Silicon / arm64），Electron 38 + Swift 原生 helper + Python 语音 worker
-（暂时仅支持这些，只是暂时）
+- 平台：macOS（Apple Silicon / arm64）为打包发行版；Windows 第一版可从源码运行（见 §16.4）；Electron 38 + 原生 helper（macOS Swift / Windows C#）+ Python 语音 worker
 - 诚实说明：此项目目前刚做出第一个版本，诸多功能还未完善--我将继续优化首轮响应速度，增加多提供商支持（不局限DeepSeek），改善UI界面，适配Windows，多语言支持………还有更多的模式，更多的功能，我希望ta将来有长远的发展前景！
 - 欢迎大佬们加入
 ---
@@ -342,7 +341,7 @@ worker 发 `final` → `VoiceService.onFinal` → `agent.submitUserInput()`：
 | `maxTokens` / `planMaxTokens` | 192 / 1600 | 执行 / 规划输出上限 |
 | `temperature` | 0 | |
 | `voiceEnabled` | true | |
-| `asrProvider` | `qwen3mlx` | 或 `deepseek` |
+| `asrProvider` | macOS `qwen3mlx`；Windows `sensevoice`（检测到本地 SenseVoice 模型时）或 `deepseek` | 可选 `qwen3mlx`（仅 macOS MLX）/ `sensevoice`（本地 ONNX）/ `deepseek`（云端） |
 | `asrBaseUrl` / `asrApiKey` | `''` | 留空沿用主配置（仅云端） |
 | `hotwordsEnabled` / `hotwordsIncludeApps` / `hotwordsExtra` | true / true / `''` | 热词 |
 | `permsOnboarded` | false | 首次权限引导标记 |
@@ -356,10 +355,12 @@ worker 发 `final` → `VoiceService.onFinal` → `agent.submitUserInput()`：
 
 | 权限 | 用途 |
 |---|---|
-| 屏幕录制 | ScreenCaptureKit 抓屏 |
-| 辅助功能 | CGEvent 鼠标/键盘注入、AX 控件树与动作 |
-| 输入监控 | 全局监听双击 Esc |
+| 屏幕录制 | ScreenCaptureKit 抓屏（仅 macOS） |
+| 辅助功能 | CGEvent 鼠标/键盘注入、AX 控件树与动作（仅 macOS） |
+| 输入监控 | 全局监听双击 Esc（仅 macOS） |
 | 麦克风 | 持续语音监听 |
+
+Windows 第一版不要求屏幕录制 / 辅助功能 / 输入监控授权（报告为不适用），权限检查窗只显示麦克风隐私访问与管理员提升状态（可选）；按钮打开 `ms-settings:privacy`。
 
 ---
 
@@ -402,12 +403,15 @@ App 为 **ad-hoc 签名**（`com.dsdivex.mac`，带 identifier 的 designated re
 | `DSD_VOICE_DRYRUN` | 语音只打印识别结果，不提交给 Agent |
 | `DSD_VOICE_MAX_CONTEXT` | 覆盖语音上下文预算（下限 512） |
 | `DSD_VOICE_PYTHON` / `DSD_VOICE_MODELS` | 指定 Python 解释器 / 模型目录 |
+| `DSD_HELPER_PATH` | 覆盖原生 helper 路径（默认 `native/helper` 或 Windows 的 `native/helper.exe`） |
 | `DSD_CAPTURE_RAW` | 抓屏改为原图无损 PNG、无刻度无指针 |
 | `DSD_SAVE_IMAGES` | 每步截图存到 `runs/debug/` |
 | `DSD_AUTOSTART` / `DSD_TEST_INTERJECT` / `DSD_EXIT_AFTER` | 自动化冒烟测试 |
 | `DSD_DIAG` / `DSD_SHOW_PERMS` | 权限与窗口诊断 |
 
-Python 运行时查找顺序：`DSD_VOICE_PYTHON` → 打包内嵌 `Contents/Resources/python` → `mac/.venv` → 系统 Python。
+Python 运行时查找顺序：
+- macOS：`DSD_VOICE_PYTHON` → 打包内嵌 `Contents/Resources/python` → `mac/.venv` → 系统 Python。
+- Windows：`DSD_VOICE_PYTHON` → 打包运行时 `resources/python/python.exe` → 仓库 `.venv\Scripts\python.exe` → 上级目录 `.venv\Scripts\python.exe` → `py` 启动器 → PATH 中的 `python.exe` / `python`。
 
 ---
 
@@ -495,7 +499,7 @@ Python 运行时查找顺序：`DSD_VOICE_PYTHON` → 打包内嵌 `Contents/Res
 
 ## 16. 源码运行
 
-面向想**改代码 / 自己打包**的开发者。前置：macOS Apple Silicon、Node.js + npm、Swift（Xcode 命令行工具）、Python 3.12。
+面向想**改代码 / 自己打包**的开发者。前置：Node.js + npm；macOS（Apple Silicon）需要 Swift（Xcode 命令行工具），Windows 需要 .NET SDK；语音功能需要 Python 3.12。
 
 ### 16.1 安装依赖
 
@@ -532,6 +536,35 @@ npm start                         # = electron .
 ```
 
 打包脚本会自动对 App 做 ad-hoc 签名（`com.dsdivex.mac`）；未公证，其他机器首次打开会被 Gatekeeper 拦。日常改代码后不想整体重打包，可把变更 `cp` 进 `dist/DSDiveX.app/Contents/Resources/app/` 对应路径再重签名，细节见 §12。
+
+### 16.4 Windows 源码运行（第一版）
+
+Windows 第一版只支持从源码运行，不需要安装包：
+
+```powershell
+# 在仓库根目录
+npm install
+
+# 编译 Windows helper（需要 .NET SDK）
+dotnet publish native/windows/DsdHelper.csproj -c Release -o native/windows/bin
+
+# main.js 默认查找 native/helper.exe：复制编译产物，或改用环境变量指定
+copy native\windows\bin\helper.exe native\helper.exe
+# 或：$env:DSD_HELPER_PATH = "$PWD\native\windows\bin\helper.exe"
+
+# （可选）本地语音环境
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install numpy onnxruntime sounddevice
+
+npm start
+```
+
+- helper 缺失时启动会提示预期路径与 `dotnet publish` 编译命令，不会静默崩溃。
+- 语音默认：Windows 检测到 `models\sensevoice\model.int8.onnx` 与 `models\sensevoice\tokens.txt` 时使用本地 ONNX SenseVoice，否则使用**云端 DeepSeek ASR**（需在设置里填写 API Key）。本地模型目录可用 `DSD_VOICE_MODELS` 指定；Windows 不支持 MLX（`qwen3mlx`），旧配置会一次性迁移并输出警告，手工指定 `qwen3mlx` 时启动报错并列出本地 ONNX 与云端两个选项。
+- 配置与运行日志写入 Electron userData（`%APPDATA%\dsdivex-mac\` 下的 `config.json` 与 `runs/`）；启动错误日志写入系统临时目录 `dsd_main_error.log`。
+- 权限：Windows 权限检查窗显示麦克风隐私与管理员提升状态，按钮打开 `ms-settings:privacy`；托盘图标优先加载 `build\DSDiveX.ico` / `build\icon.ico`，缺失时退回文字标签。
+- 日常使用步骤、无麦克风启动方式和已知限制见 [SOP.md](SOP.md)。
+- 第一版延后：UI Automation 控件树与操作、开始菜单搜索、快捷设置面板、窗口平铺/排列、BitBlt 回退与原始抓屏、安装包/签名、内置模型与首次下载、Windows CI 与完整 DPI 矩阵。
 
 ---
 
