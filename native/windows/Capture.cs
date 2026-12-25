@@ -201,6 +201,10 @@ internal sealed class ScreenCapturer
     public static Dictionary<string, object> CaptureCommand(JsonElement obj)
     {
         long tAll = Environment.TickCount64;
+        bool fast = J.Bool(obj, "fast", false);
+        bool noRulers = obj.TryGetProperty("no_rulers", out _) ? J.Bool(obj, "no_rulers", false) : fast;
+        bool noSnapshot = obj.TryGetProperty("no_snapshot", out _) ? J.Bool(obj, "no_snapshot", false) : fast;
+        int quality = Math.Max(1, Math.Min(100, J.Int(obj, "quality", 68)));
         var cap = Instance;
         var raw = cap.Grab(out int fw, out int fh, out long capMs);
         using var full = BgraToBitmap(raw, fw, fh);
@@ -214,14 +218,17 @@ internal sealed class ScreenCapturer
             var rawBytes = msRaw.ToArray();
             int mpxRaw = Math.Max(0, Math.Min(fw, cp.x));
             int mpyRaw = Math.Max(0, Math.Min(fh, cp.y));
-            return new Dictionary<string, object>
+            var rawResp = new Dictionary<string, object>
             {
                 ["ok"] = true, ["desktop_dim"] = new[] { fw, fh }, ["canvas_dim"] = new[] { fw, fh },
                 ["desktop_bytes"] = rawBytes.Length, ["desktop_b64"] = Convert.ToBase64String(rawBytes), ["mime"] = "image/png",
                 ["mouse_px"] = new[] { mpxRaw, mpyRaw }, ["full_px"] = new[] { fw, fh },
-                ["app_snapshot"] = Win.QuickState(), ["no_ruler"] = true,
-                ["capture_ms"] = capMs, ["total_ms"] = Environment.TickCount64 - tAll,
             };
+            if (!noSnapshot) rawResp["app_snapshot"] = Win.QuickState();
+            rawResp["no_ruler"] = true;
+            rawResp["capture_ms"] = capMs;
+            rawResp["total_ms"] = Environment.TickCount64 - tAll;
+            return rawResp;
         }
 
         // Downscale to the vision model's sweet spot (~1152px reference on standard displays)
@@ -237,22 +244,27 @@ internal sealed class ScreenCapturer
             g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
             g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
             g.DrawImage(full, new Rectangle(0, 0, outW, outH));
-            DrawRulers(g, outW, outH, sw, k);
-            int mpx = (int)Math.Round(cp.x * outW / (double)sw);
-            int mpy = (int)Math.Round(cp.y * outH / (double)sh);
-            DrawCursorMarker(g, mpx, mpy, k);
+            if (!noRulers)
+            {
+                DrawRulers(g, outW, outH, sw, k);
+                int mpx = (int)Math.Round(cp.x * outW / (double)sw);
+                int mpy = (int)Math.Round(cp.y * outH / (double)sh);
+                DrawCursorMarker(g, mpx, mpy, k);
+            }
         }
-        byte[] jpeg = EncodeJpeg(canvas, 68);
+        byte[] jpeg = EncodeJpeg(canvas, quality);
         int mouseX = (int)Math.Round(cp.x * outW / (double)sw);
         int mouseY = (int)Math.Round(cp.y * outH / (double)sh);
-        return new Dictionary<string, object>
+        var resp = new Dictionary<string, object>
         {
             ["ok"] = true, ["desktop_dim"] = new[] { outW, outH }, ["canvas_dim"] = new[] { outW, outH },
             ["desktop_bytes"] = jpeg.Length, ["desktop_b64"] = Convert.ToBase64String(jpeg),
             ["mouse_px"] = new[] { mouseX, mouseY }, ["full_px"] = new[] { fw, fh },
-            ["app_snapshot"] = Win.QuickState(),
-            ["capture_ms"] = capMs, ["total_ms"] = Environment.TickCount64 - tAll,
         };
+        if (!noSnapshot) resp["app_snapshot"] = Win.QuickState();
+        resp["capture_ms"] = capMs;
+        resp["total_ms"] = Environment.TickCount64 - tAll;
+        return resp;
     }
 
     private static void DrawRulers(Graphics g, int w, int h, int scaleFactor, double k)

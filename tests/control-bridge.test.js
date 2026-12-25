@@ -476,6 +476,103 @@ test('falls back to ephemeral port when preferred port is in use, strictPort rej
   }
 });
 
+test('helper route requires auth and forwards allowlisted helper commands', async () => {
+  const { dir, file } = makeTempDiscovery();
+  const { control } = makeControl();
+  const helperCalls = [];
+  const helper = {
+    async send(command, timeoutMs) {
+      helperCalls.push({ command, timeoutMs });
+      if (command.cmd === 'status') throw new Error('helper exploded');
+      return { ok: true, echo: command };
+    },
+  };
+  const bridge = createControlBridge({ control, helper, helperTimeoutMs: 12345, port: 0, discoveryPath: file });
+  try {
+    const started = await bridge.start();
+
+    const missingAuth = await request(started.url, '/v1/helper', { method: 'POST', body: { cmd: 'capture' } });
+    assert.strictEqual(missingAuth.status, 401);
+
+    const getHelper = await request(started.url, '/v1/helper', { token: bridge.token });
+    assert.strictEqual(getHelper.status, 405);
+
+    const capture = await request(started.url, '/v1/helper', {
+      method: 'POST',
+      token: bridge.token,
+      body: { id: 'caller-id', cmd: 'capture', fast: true, no_snapshot: true },
+    });
+    assert.strictEqual(capture.status, 200);
+    assert.deepStrictEqual(await capture.json(), {
+      ok: true,
+      echo: { cmd: 'capture', fast: true, no_snapshot: true },
+    });
+    assert.strictEqual(helperCalls.length, 1);
+    assert.strictEqual(helperCalls[0].timeoutMs, 12345);
+    assert.strictEqual(helperCalls[0].command.id, undefined, 'bridge must strip caller-supplied id');
+
+    const sequence = {
+      cmd: 'sequence',
+      steps: [
+        { cmd: 'win', action: 'focus', owner_contains: 'Notepad' },
+        { cmd: 'click', x: 100, y: 100, wait: true },
+      ],
+    };
+    const seq = await request(started.url, '/v1/helper', { method: 'POST', token: bridge.token, body: sequence });
+    assert.strictEqual(seq.status, 200);
+    assert.deepStrictEqual((await seq.json()).echo, sequence);
+
+    const badCmd = await request(started.url, '/v1/helper', {
+      method: 'POST',
+      token: bridge.token,
+      body: { cmd: 'quit' },
+    });
+    assert.strictEqual(badCmd.status, 400);
+    assert.deepStrictEqual(await badCmd.json(), { ok: false, error: 'unsupported_helper_command', cmd: 'quit' });
+
+    const missingCmd = await request(started.url, '/v1/helper', {
+      method: 'POST',
+      token: bridge.token,
+      body: { x: 1 },
+    });
+    assert.strictEqual(missingCmd.status, 400);
+    assert.deepStrictEqual(await missingCmd.json(), { ok: false, error: 'bad_request' });
+
+    const boom = await request(started.url, '/v1/helper', {
+      method: 'POST',
+      token: bridge.token,
+      body: { cmd: 'status' },
+    });
+    assert.strictEqual(boom.status, 502);
+    const boomBody = await boom.json();
+    assert.strictEqual(boomBody.ok, false);
+    assert.strictEqual(boomBody.error, 'helper_error');
+    assert.match(boomBody.message, /helper exploded/);
+  } finally {
+    await bridge.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('helper route reports 503 when no helper is attached', async () => {
+  const { dir, file } = makeTempDiscovery();
+  const { control } = makeControl();
+  const bridge = createControlBridge({ control, port: 0, discoveryPath: file });
+  try {
+    const started = await bridge.start();
+    const res = await request(started.url, '/v1/helper', {
+      method: 'POST',
+      token: bridge.token,
+      body: { cmd: 'status' },
+    });
+    assert.strictEqual(res.status, 503);
+    assert.deepStrictEqual(await res.json(), { ok: false, error: 'helper_unavailable' });
+  } finally {
+    await bridge.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('rejects any non-loopback host and missing control', () => {
   const { control } = makeControl();
   assert.throws(() => createControlBridge({ control, host: '0.0.0.0' }), /loopback/);

@@ -20,6 +20,8 @@
 
 **Just speak — your words are commands, short phrases are prompts. You talk, it acts — fast, fast, blazingly fast!**
 
+> **⚠️ Windows / harness callers on this checkout:** read **[AGENTS.md](AGENTS.md)** and **[SOP.md](SOP.md)** first. This checkout uses the configured OpenAI-compatible **provider** key (same as Pi/cc-switch), **not** a DeepSeek official API key; local config is set to the Fireworks endpoint/model. Drive the running app through `scripts/ctl.mjs` (see `node scripts/ctl.mjs --help`).
+
 ---
 
 DSDiveX is a voice-driven GUI computer-use agent. It drives your computer through **rapid, thinking-disabled LLM rounds comparing screenshots** instead of a continuous video stream, with an observed action-to-action interval as low as **0.889s**. It reads the screen the way a person does and acts through native system APIs, with optional semantic Accessibility (AX) control.
@@ -350,7 +352,8 @@ Worker emits `final` → `VoiceService.onFinal` → `agent.submitUserInput()`:
 | `asrProvider` | macOS `qwen3mlx`; Windows `sensevoice` (when local SenseVoice model is present) or `deepseek` | One of `qwen3mlx` (macOS MLX only) / `sensevoice` (local ONNX) / `deepseek` (cloud) |
 | `asrBaseUrl` / `asrApiKey` | `''` | Inherit main config when empty (cloud only) |
 | `hotwordsEnabled` / `hotwordsIncludeApps` / `hotwordsExtra` | true / true / `''` | Hotwords |
-| `hotkeyBar` / `hotkeyStop` | `CommandOrControl+Alt+Space` / `CommandOrControl+Alt+Esc` | Open operator bar / stop the active run |
+| `hotkeyBar` / `hotkeyStop` / `hotkeyVoice` / `hotkeyVoiceArm` | `CommandOrControl+Alt+Space` / `CommandOrControl+Alt+Esc` / `CommandOrControl+Alt+V` / `CommandOrControl+Alt+M` | Open operator bar / stop the active run / toggle voice listening / arm the next utterance (15 s) |
+| `voiceGate` / `voiceWakeWords` | `wake` / `小D,DSD,迪艾斯迪` | Default requires a wake word before submitting voice; `open` restores open mode; `Ctrl+Alt+M` arms one utterance |
 | `controlPort` | 0 | Loopback control-bridge port; 0 = OS-assigned, discovery at `%APPDATA%\dsdivex-mac\control.json` |
 | `permsOnboarded` | false | First-launch permissions guide flag |
 | `mock` | false | Mock mode (no model calls) |
@@ -481,7 +484,7 @@ For users who just want to **run it right away** (current arm64 build).
 
 ### 15.1 Prerequisites
 
-1. **A DeepSeek API key**: used by the main agent to operate the UI. Get one at the [DeepSeek Platform](https://platform.deepseek.com/) and enter it as `apiKey` in Settings.
+1. **A main-model API key for an OpenAI-compatible endpoint**: used by the main agent to operate the UI. The default is DeepSeek (`https://api.deepseek.com`), but any OpenAI-compatible provider works by setting `apiKey`, `baseUrl`, and `model` in Settings; on this Windows checkout use the configured provider key described in [AGENTS.md](AGENTS.md) (no DeepSeek official key required).
 2. **Voice model bundle** (optional, but required for always-on local voice): download `DSDiveX-models-v0.1.0-macos-arm64.zip` and extract it to `~/Documents/DSDiveXMODLE/`:
 
    ```bash
@@ -497,7 +500,7 @@ For users who just want to **run it right away** (current arm64 build).
 ### 15.2 Run
 
 - Open the packaged `DSDiveX.app` (if Gatekeeper blocks the first launch, right-click → Open, or run `xattr -cr DSDiveX.app`).
-- Open **Settings** (menu-bar tray icon → Open Settings…), enter your DeepSeek API key and model (default `deepseek-flash`), and confirm voice status shows as listening.
+- Open **Settings** (menu-bar tray icon → Open Settings…), enter your main-model API key, base URL, and model (DeepSeek defaults are pre-filled; on this Windows checkout use the configured provider key in [AGENTS.md](AGENTS.md)), and confirm voice status shows as listening.
 - Speak a command into your microphone, e.g. "Search for DSDiveX on GitHub". To take over mid-run, **double-tap `Esc`** to stop immediately.
 
 > There is no "Start / Stop" button — runs are triggered entirely by voice, and stopped by double-tapping `Esc`. Settings lets you preview hotwords, inspect request stats, and read run logs.
@@ -561,18 +564,18 @@ copy native\windows\bin\helper.exe native\helper.exe
 
 # (Optional) local voice environment
 py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install numpy onnxruntime sounddevice
+.\.venv\Scripts\python.exe -m pip install numpy onnxruntime sounddevice sherpa-onnx
 
 npm start
 ```
 
 - If the helper is missing, startup logs the expected path and the `dotnet publish` command instead of crashing silently.
-- Voice defaults on Windows: if `models\sensevoice\model.int8.onnx` and `models\sensevoice\tokens.txt` exist, the local ONNX SenseVoice engine is used; otherwise cloud DeepSeek ASR (API key required in Settings). Point `DSD_VOICE_MODELS` at another model directory if needed. MLX (`qwen3mlx`) is unsupported on Windows: legacy config is migrated once with a warning, and explicitly selecting `qwen3mlx` fails loudly while listing the local ONNX and cloud options.
+- Voice defaults on Windows: if `models\sensevoice\model.int8.onnx` and `models\sensevoice\tokens.txt` exist, the local ONNX SenseVoice engine is used; otherwise cloud DeepSeek ASR (API key required in Settings). Local ONNX recognition also needs the `sherpa-onnx` package; `DSD_VOICE_THREADS` (default 2) caps local ASR threads, while Silero VAD stays on one thread. Point `DSD_VOICE_MODELS` at another model directory if needed. MLX (`qwen3mlx`) is unsupported on Windows: legacy config is migrated once with a warning, and explicitly selecting `qwen3mlx` fails loudly while listing the local ONNX and cloud options.
 - Config and run logs go to Electron userData (`config.json` and `runs/` under `%APPDATA%\dsdivex-mac\`); startup errors are written to `dsd_main_error.log` in the system temp directory.
 - Permissions: the Windows permissions window shows microphone privacy access and elevation status, with buttons opening `ms-settings:privacy`; the tray loads `build\DSDiveX.ico` / `build\icon.ico` first and falls back to a text label.
-- Phase 2 operator control: `Ctrl+Alt+Space` opens the operator bar and `Ctrl+Alt+Esc` stops the active run; press Enter in the bar to start a goal or interject while running. Headless/script use runs `node scripts/ctl.mjs start|interject|stop|status|wait` (see `docs/operator-control.md` and [SOP.md](SOP.md)).
+- Phase 2 operator control: `Ctrl+Alt+Space` opens the operator bar, `Ctrl+Alt+Esc` stops the active run, `Ctrl+Alt+V` toggles voice listening (use it to stop an accidental voice trigger), and `Ctrl+Alt+M` arms the next utterance for 15 seconds; press Enter in the bar to start a goal or interject while running. Voice defaults to wake-word gating (`voiceGate:"wake"`, e.g. “小D，打开记事本”): casual speech shows `未唤醒，已忽略` in the top indicator and never starts or interjects a run. The operator bar/tray show a mic on/off badge, and `ctl status`/`/v1/status` include the `voice` state. Headless/script use runs `node scripts/ctl.mjs start|interject|stop|status|wait` (see `docs/operator-control.md` and [SOP.md](SOP.md)).
 - Windows UI Automation: the helper exposes `axtree` / `axact` (`press`/`set`/`focus`); when the capability handshake includes it, the agent prefers named controls and falls back to screenshot coordinates for sparse or failed trees. See `docs/windows-helper.md`.
-- Windows voice is off by default (enable via the Settings checkbox or `DSD_VOICE=1`); when off it does not spawn the worker or require model files. The tray uses `build\DSDiveX.ico` when present.
+- Windows voice is off by default (enable via the Settings checkbox or `DSD_VOICE=1`); when off it does not spawn the worker or require model files. The tray uses `build\DSDiveX.ico` when present. On this machine local SenseVoice is configured; cloud DeepSeek ASR (`/v1/tools/asr`) needs its own DeepSeek endpoint/key and is **not** covered by the provider key. Calling-side rules and the configured provider key setup are in [AGENTS.md](AGENTS.md), `node scripts/ctl.mjs --help`, and [SOP.md](SOP.md).
 - Daily usage, no-microphone startup and known limitations: [SOP.md](SOP.md); Phase 2 control details: `docs/operator-control.md`.
 - Still deferred: Start search, Quick Settings, tiling/arrange, BitBlt fallback and raw capture, installer/packaging, signing, bundled model, Windows CI and a full DPI matrix. UI Automation covers the foreground-window tree and `press`/`set`/`focus` only; no background-window trees or browser DOM.
 

@@ -81,14 +81,14 @@
   <div class="card">
     <h2>模型与端点</h2>
     <div class="grid">
-      <label class="f full">DeepSeek API Key（仅保存在本机 userData/config.json）
-        <input type="password" id="apiKey" placeholder="sk-..." autocomplete="off">
+      <label class="f full">主模型 API Key（支持 DeepSeek 或任意 OpenAI 兼容提供商密钥；仅保存在本机 userData/config.json）
+        <input type="password" id="apiKey" placeholder="sk-... 或 Fireworks/其他提供商 key" autocomplete="off">
       </label>
       <label class="f">Base URL
-        <input type="text" id="baseUrl" placeholder="https://api.deepseek.com">
+        <input type="text" id="baseUrl" placeholder="https://api.deepseek.com 或 https://api.fireworks.ai/inference/v1">
       </label>
       <label class="f">模型
-        <input type="text" id="model" placeholder="deepseek-flash">
+        <input type="text" id="model" placeholder="deepseek-flash 或 accounts/fireworks/routers/deepseek-v4p1-flash-1214-flex">
       </label>
     </div>
   </div>
@@ -99,10 +99,10 @@
       <label class="f">识别引擎
         <select id="asrProvider"></select>
       </label>
-      <label class="f">ASR API Key（仅云端模式，留空沿用上方 DeepSeek API Key）
-        <input type="password" id="asrApiKey" placeholder="留空 = 使用上方 API Key" autocomplete="off">
+      <label class="f">ASR API Key（仅云端 DeepSeek ASR；留空沿用上方 API Key；本地 SenseVoice 不需要）
+        <input type="password" id="asrApiKey" placeholder="留空 = 使用上方 API Key（仅 DeepSeek ASR）" autocomplete="off">
       </label>
-      <label class="f full">ASR Base URL（仅云端模式，留空沿用上方 Base URL）
+      <label class="f full">ASR Base URL（仅云端 DeepSeek ASR；留空沿用上方 Base URL；本地 SenseVoice 不需要）
         <input type="text" id="asrBaseUrl" placeholder="https://api.deepseek.com">
       </label>
     </div>
@@ -110,6 +110,18 @@
     <div class="note" id="modelsNote">模型目录：启动时自动检测（可用 DSD_VOICE_MODELS 指定）。</div>
     <div style="margin-top:12px;border-top:1px solid #243551;padding-top:10px">
       <label class="chk" style="margin-bottom:8px"><input type="checkbox" id="voiceEnabled"> 启用持续语音监听（Windows 默认关闭；可用 DSD_VOICE=1 临时启用）</label>
+      <div class="grid">
+        <label class="f">语音门控
+          <select id="voiceGate">
+            <option value="wake">唤醒词（默认：需说“小D”等唤醒词）</option>
+            <option value="open">开放（任意语音直接提交，风险较高）</option>
+          </select>
+        </label>
+        <label class="f full">唤醒词（逗号分隔；只说唤醒词不提交）
+          <input type="text" id="voiceWakeWords" placeholder="小D, DSD, 迪艾斯迪">
+        </label>
+      </div>
+      <div class="note" style="margin-top:6px">默认唤醒词门控：未命中唤醒词的语音只在顶部指示器标记“已忽略”，不会启动任务或插话。按 Ctrl+Alt+M 可武装下一次语音（15 秒内有效，无需唤醒词）；按 Ctrl+Alt+V 开关麦克风监听。</div>
       <div class="row">
         <label class="chk"><input type="checkbox" id="hotwordsEnabled"> 启用热词上下文（本地 Qwen3-ASR，上限 180）</label>
         <label class="chk"><input type="checkbox" id="hotwordsIncludeApps"> 自动加入本机已安装 App 名称</label>
@@ -272,6 +284,8 @@
     for (const k of FIELD_IDS) { if (k === 'asrProvider') continue; if (c[k] != null) $(k).value = c[k]; }
     $('taskPrompt').value = c.taskPrompt || '';
     $('voiceEnabled').checked = c.voiceEnabled === true;
+    $('voiceGate').value = c.voiceGate === 'open' ? 'open' : 'wake';
+    $('voiceWakeWords').value = c.voiceWakeWords || '小D,DSD,迪艾斯迪';
     $('hotwordsEnabled').checked = c.hotwordsEnabled !== false;
     $('hotwordsIncludeApps').checked = c.hotwordsIncludeApps !== false;
     $('hotwordsExtra').value = c.hotwordsExtra || '';
@@ -282,6 +296,8 @@
       apiKey: $('apiKey').value.trim(), baseUrl: $('baseUrl').value.trim(), model: $('model').value.trim() || 'deepseek-flash',
       asrProvider: $('asrProvider').value, asrApiKey: $('asrApiKey').value.trim(), asrBaseUrl: $('asrBaseUrl').value.trim(),
       voiceEnabled: $('voiceEnabled').checked,
+      voiceGate: $('voiceGate').value === 'open' ? 'open' : 'wake',
+      voiceWakeWords: $('voiceWakeWords').value.trim() || '小D,DSD,迪艾斯迪',
       hotwordsEnabled: $('hotwordsEnabled').checked, hotwordsIncludeApps: $('hotwordsIncludeApps').checked,
       hotwordsExtra: $('hotwordsExtra').value.trim(),
       taskPrompt: $('taskPrompt').value.trim(),

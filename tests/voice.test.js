@@ -237,55 +237,71 @@ test('VoiceService refuses qwen3mlx on Windows with the alternatives message', (
   assert.ok(logs.some((l) => /qwen3mlx/.test(l)));
 });
 
-test('voice worker exits when its parent process is terminated on Windows', { skip: process.platform !== 'win32' }, async () => {
+test('voice worker exits when the host pid in --parent-pid terminates on Windows', { skip: process.platform !== 'win32' }, async () => {
   const root = path.join(__dirname, '..');
   const python = resolvePython({ root, platform: 'win32', env: process.env, resourcesPath: process.resourcesPath });
   assert.ok(python, 'python runtime required for the worker watchdog test');
   const d = tempDir('dsd-worker-watch-');
   const inner = path.join(d, 'inner.py');
-  const outer = path.join(d, 'outer.py');
+  const host = path.join(d, 'host.py');
+  let hostProc = null;
+  let innerProc = null;
   try {
+    fs.writeFileSync(host, [
+      'import os, time',
+      'print(os.getpid(), flush=True)',
+      'time.sleep(60)',
+    ].join('\n'));
     fs.writeFileSync(inner, [
       'import os, sys, time',
       `sys.path.insert(0, ${JSON.stringify(path.join(root, 'voice'))})`,
       'import voice_worker',
-      'voice_worker.watch_parent_exit(os.getppid(), lambda: os._exit(0), poll_ms=100)',
-      'time.sleep(60)',
-    ].join('\n'));
-    fs.writeFileSync(outer, [
-      'import subprocess, sys, time',
-      `p = subprocess.Popen([sys.executable, ${JSON.stringify(inner)}])`,
-      'print(p.pid, flush=True)',
+      'voice_worker.watch_parent_exit(int(sys.argv[1]), lambda: os._exit(0), poll_ms=100)',
       'time.sleep(60)',
     ].join('\n'));
 
-    const wrapper = spawn(python, [outer], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-    const innerPid = await new Promise((resolve, reject) => {
+    hostProc = spawn(python, [host], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const hostPid = await new Promise((resolve, reject) => {
       let buf = '';
-      const timer = setTimeout(() => reject(new Error('worker wrapper did not print child pid')), 15000);
-      wrapper.stdout.on('data', (chunk) => {
+      const timer = setTimeout(() => reject(new Error('host did not print its pid')), 15000);
+      hostProc.stdout.on('data', (chunk) => {
         buf += chunk.toString();
-        const line = buf.split(/\r?\n/)[0];
-        if (buf.includes('\n')) { clearTimeout(timer); resolve(Number(line.trim())); }
+        if (buf.includes('\n')) {
+          clearTimeout(timer);
+          resolve(Number(buf.split(/\r?\n/)[0].trim()));
+        }
       });
-      wrapper.once('exit', (code) => { clearTimeout(timer); reject(new Error('wrapper exited early: ' + code)); });
+      hostProc.once('exit', (code) => { clearTimeout(timer); reject(new Error('host exited early: ' + code)); });
     });
-    assert.ok(Number.isInteger(innerPid) && innerPid > 0);
+    assert.ok(Number.isInteger(hostPid) && hostPid > 0);
 
-    let alive = true;
-    try { process.kill(innerPid, 0); } catch (_) { alive = false; }
-    assert.ok(alive, 'worker child should be alive before the parent is killed');
+    innerProc = spawn(python, [inner, String(hostPid)], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+    await new Promise((r) => setTimeout(r, 400));
+    assert.strictEqual(innerProc.exitCode, null, 'worker child should be alive before the host exits');
 
-    wrapper.kill();
-    const deadline = Date.now() + 5000;
-    while (Date.now() < deadline) {
-      try { process.kill(innerPid, 0); } catch (_) { alive = false; break; }
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    assert.strictEqual(alive, false, 'voice worker must exit when its parent exits');
+    process.kill(hostPid);
+    const exited = await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(false), 5000);
+      innerProc.once('exit', () => { clearTimeout(timer); resolve(true); });
+      if (innerProc.exitCode !== null) { clearTimeout(timer); resolve(true); }
+    });
+    assert.strictEqual(exited, true, 'voice worker must exit when the host pid exits');
   } finally {
+    try { if (innerProc && innerProc.exitCode === null) innerProc.kill(); } catch (_) {}
+    try { if (hostProc && hostProc.exitCode === null) hostProc.kill(); } catch (_) {}
     fs.rmSync(d, { recursive: true, force: true });
   }
+});
+
+test('voice worker caps VAD/ASR CPU use and accepts the host parent pid', () => {
+  const worker = fs.readFileSync(path.join(__dirname, '..', 'voice', 'voice_worker.py'), 'utf8');
+  const service = fs.readFileSync(path.join(__dirname, '..', 'lib', 'voice.js'), 'utf8');
+  assert.match(worker, /DSD_VOICE_THREADS/);
+  assert.match(worker, /intra_op_num_threads = 1/);
+  assert.match(worker, /enable_cpu_mem_arena = False/);
+  assert.match(worker, /--parent-pid/);
+  assert.match(service, /--parent-pid/);
+  assert.match(service, /taskkill/);
 });
 
 test('normAsrConfig keeps sensevoice on Windows and maps it to qwen3mlx on macOS', () => {

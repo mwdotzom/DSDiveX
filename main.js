@@ -16,6 +16,7 @@ const { buildHotwords, HOTWORD_LIMIT } = require('./lib/hotwords');
 const { Agent, DEFAULT_TASK_PROMPT } = require('./lib/agent');
 const { OperatorControl } = require('./lib/operator-control');
 const { createControlBridge } = require('./lib/control-bridge');
+const { evaluateVoiceGate, normalizeGate } = require('./lib/voice-gate');
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 
@@ -37,6 +38,10 @@ const DEFAULT_CFG = {
   voiceOptInMigratedWin: false,
   hotkeyBar: 'CommandOrControl+Alt+Space',
   hotkeyStop: 'CommandOrControl+Alt+Esc',
+  hotkeyVoice: 'CommandOrControl+Alt+V',
+  hotkeyVoiceArm: 'CommandOrControl+Alt+M',
+  voiceGate: 'wake',
+  voiceWakeWords: '小D,DSD,迪艾斯迪',
   controlPort: 0,
   // 语音识别：qwen3mlx=本地 Qwen3-ASR-0.6B（MLX，macOS 默认）；deepseek=云端 DeepSeek ASR（/v1/tools/asr）；sensevoice=本地 ONNX SenseVoice（Windows 检测到模型时默认）
   asrProvider: process.platform === 'win32' ? 'deepseek' : 'qwen3mlx',
@@ -88,6 +93,8 @@ let settingsWin = null, indicatorWin = null, permWin = null, operatorWin = null;
 let hotkeyWarnings = [];
 let isQuitting = false;
 let lastVoiceState = { state: 'starting', message: '语音加载中…' };
+let voiceArmedUntil = 0;
+const VOICE_ARM_MS = 15000;
 
 // 独立模型包：解压到“文档/DSDiveXMODLE/”生成 文档/DSDiveXMODLE/models/...；启动前检测该位置
 const MODEL_PKG_NAME = 'DSDiveX-models-v0.1.0-macos-arm64.zip';
@@ -169,6 +176,9 @@ function loadCfg() {
     }
     const normProvider = normAsrProvider(cfg.asrProvider);
     if (cfg.asrProvider !== normProvider) { cfg.asrProvider = normProvider; changed = true; }
+    const normGate = normalizeGate(cfg.voiceGate);
+    if (cfg.voiceGate !== normGate) { cfg.voiceGate = normGate; changed = true; }
+    if (!String(cfg.voiceWakeWords == null ? '' : cfg.voiceWakeWords).trim()) { cfg.voiceWakeWords = DEFAULT_CFG.voiceWakeWords; changed = true; }
   } catch (_) {
     cfg = Object.assign({}, DEFAULT_CFG);
     if (process.platform === 'win32') { cfg.asrProvider = defaultAsrProvider(winAsrOpts); cfg.voiceEnabled = false; cfg.voiceOptInMigratedWin = true; changed = true; }
@@ -201,6 +211,10 @@ function saveCfg(patch) {
   next.voiceOptInMigratedWin = process.platform === 'win32' ? true : !!next.voiceOptInMigratedWin;
   next.hotkeyBar = String(next.hotkeyBar == null ? '' : next.hotkeyBar).trim().slice(0, 80) || DEFAULT_CFG.hotkeyBar;
   next.hotkeyStop = String(next.hotkeyStop == null ? '' : next.hotkeyStop).trim().slice(0, 80) || DEFAULT_CFG.hotkeyStop;
+  next.hotkeyVoice = String(next.hotkeyVoice == null ? '' : next.hotkeyVoice).trim().slice(0, 80) || DEFAULT_CFG.hotkeyVoice;
+  next.hotkeyVoiceArm = String(next.hotkeyVoiceArm == null ? '' : next.hotkeyVoiceArm).trim().slice(0, 80) || DEFAULT_CFG.hotkeyVoiceArm;
+  next.voiceGate = normalizeGate(next.voiceGate);
+  next.voiceWakeWords = String(next.voiceWakeWords == null ? '' : next.voiceWakeWords).trim().slice(0, 300) || DEFAULT_CFG.voiceWakeWords;
   const cp = Number(next.controlPort);
   next.controlPort = Number.isFinite(cp) && cp >= 0 && cp <= 65535 ? Math.round(cp) : 0;
   next.permsOnboarded = !!next.permsOnboarded;
@@ -219,8 +233,10 @@ function saveCfg(patch) {
   } catch (e) { console.error('save config failed', e); }
   if (agent) agent.updateConfig(cfg);
   broadcast('config', publicCfg());
+  broadcastVoice();
   // ASR 引擎 / Key / URL 变化：自动重启语音进程使配置生效；Windows 默认关闭语音，显式启用时再启动
   const voiceOn = voiceEnabledNow(cfg);
+  if (voiceOn) voiceHotkeyMuted = false;
   if (asrSnapshot() !== prevAsr && voice && voiceOn) {
     if (voiceRestartTimer) clearTimeout(voiceRestartTimer);
     try { voice.stop(); } catch (_) {}
@@ -235,7 +251,7 @@ function saveCfg(patch) {
     if (voiceRestartTimer) { clearTimeout(voiceRestartTimer); voiceRestartTimer = null; }
     try { voice.stop(); } catch (_) {}
     lastVoiceState = { state: 'off', message: '语音已关闭' };
-    broadcast('voice', lastVoiceState);
+    broadcastVoice();
     console.log('[voice] 已关闭语音监听');
   }
   return publicCfg();
@@ -256,6 +272,7 @@ function asrSnapshot() {
 }
 let voiceRestartTimer = null;
 let voiceStartSeq = 0;
+let voiceHotkeyMuted = false;
 
 // 组装热词上下文：本机 App 名称（helper sysinfo）+ 内置开发者/系统词 + 用户附加，上限 180
 async function collectHotwords(c, opts = {}) {
@@ -281,7 +298,7 @@ async function collectHotwords(c, opts = {}) {
 }
 
 async function startVoice(muteMs) {
-  if (!voice || !voiceEnabledNow(cfg)) return;
+  if (!voice || voiceHotkeyMuted || !voiceEnabledNow(cfg)) return;
   const seq = ++voiceStartSeq;
   let asr;
   try { asr = JSON.parse(asrSnapshot()); } catch (_) { asr = { provider: 'qwen3mlx', baseUrl: 'https://api.deepseek.com', apiKey: '' }; }
@@ -290,7 +307,7 @@ async function startVoice(muteMs) {
     console.log('[voice] ' + unsupported);
     try { if (agent) agent.log(unsupported, 'error'); } catch (_) {}
     lastVoiceState = { state: 'error', message: unsupported };
-    broadcast('voice', lastVoiceState);
+    broadcastVoice();
     return;
   }
   if (asr.provider === 'qwen3mlx' || asr.provider === 'sensevoice') {
@@ -301,7 +318,7 @@ async function startVoice(muteMs) {
       try { if (agent) agent.log(msg, 'warn'); } catch (_) {}
       const summary = process.platform === 'win32' ? '未找到本地语音模型，请检查 ' + mc.dir : '未找到语音模型包，请解压到 ' + mc.dir;
       lastVoiceState = { state: 'error', message: summary };
-      broadcast('voice', lastVoiceState);
+      broadcastVoice();
       return;
     }
     if (asr.provider === 'qwen3mlx') {
@@ -321,6 +338,27 @@ function broadcast(channel, payload) {
   for (const w of [settingsWin, indicatorWin, operatorWin]) {
     if (w && !w.isDestroyed()) w.webContents.send(channel, payload);
   }
+}
+
+function voicePublicState(overrides) {
+  const st = Object.assign({}, lastVoiceState || {}, overrides || {});
+  const state = String(st.state || '');
+  return Object.assign(st, {
+    running: !!(voice && voice.running && state !== 'off' && state !== 'error'),
+    gate: normalizeGate(cfg.voiceGate),
+    armed: voiceArmedUntil > Date.now(),
+    armRemainingMs: Math.max(0, voiceArmedUntil - Date.now()),
+  });
+}
+
+function broadcastVoice(overrides) {
+  broadcast('voice', voicePublicState(overrides));
+  refreshTray();
+}
+
+function setVoiceState(next) {
+  lastVoiceState = Object.assign({}, next || {});
+  broadcastVoice();
 }
 
 function operatorStatus() {
@@ -362,12 +400,62 @@ function toggleOperatorWindow() {
   else hideOperatorWindow();
 }
 
+function stopVoiceByHotkey(label) {
+  if (!voice) return { ok: false, error: 'voice not ready' };
+  if (voiceRestartTimer) { clearTimeout(voiceRestartTimer); voiceRestartTimer = null; }
+  voiceArmedUntil = 0;
+  voiceHotkeyMuted = true;
+  try { voice.stop(); } catch (_) {}
+  lastVoiceState = { state: 'off', message: '语音监听已关闭（' + (label || '热键') + '）' };
+  broadcastVoice();
+  console.log('[voice] 已通过热键关闭语音监听');
+  try { if (agent && agent.log) agent.log('语音监听已关闭（' + (label || '热键') + '）', 'warn'); } catch (_) {}
+  return { ok: true, running: false };
+}
+
+function startVoiceByHotkey() {
+  if (!voice) return { ok: false, error: 'voice not ready' };
+  if (process.env.DSD_NO_VOICE) {
+    const msg = '语音监听被 DSD_NO_VOICE 禁用，无法用热键开启';
+    console.log('[voice] ' + msg);
+    try { if (agent && agent.log) agent.log(msg, 'warn'); } catch (_) {}
+    return { ok: false, error: msg };
+  }
+  if (voiceRestartTimer) { clearTimeout(voiceRestartTimer); voiceRestartTimer = null; }
+  voiceHotkeyMuted = false;
+  if (!voiceEnabledNow(cfg)) { saveCfg({ voiceEnabled: true }); return { ok: true, starting: true }; }
+  startVoice(0);
+  return { ok: true, starting: true };
+}
+
+function toggleVoiceByHotkey() {
+  if (!voice) return { ok: false, error: 'voice not ready' };
+  if (voice.running) return stopVoiceByHotkey('热键');
+  return startVoiceByHotkey();
+}
+
+function armNextVoice() {
+  if (!voice) return { ok: false, error: 'voice not ready' };
+  if (!voice.running) {
+    const started = startVoiceByHotkey();
+    if (!started.ok) return started;
+  }
+  voiceArmedUntil = Date.now() + VOICE_ARM_MS;
+  lastVoiceState = Object.assign({}, lastVoiceState, { state: 'listening', message: '已武装：请说话（15 秒内有效）', ignored: false });
+  broadcastVoice();
+  console.log('[voice] 已武装下一次语音（15 秒内有效）');
+  try { if (agent && agent.log) agent.log('语音门控：已武装下一次语音（15 秒内有效）', 'info'); } catch (_) {}
+  return { ok: true, armed: true, ms: VOICE_ARM_MS };
+}
+
 function registerGlobalHotkeys() {
   hotkeyWarnings = [];
   if (!globalShortcut || typeof globalShortcut.register !== 'function') return hotkeyWarnings;
   const defs = [
     { key: 'hotkeyBar', label: '打开操作栏', fallback: DEFAULT_CFG.hotkeyBar, handler: () => showOperatorWindow() },
     { key: 'hotkeyStop', label: '停止当前运行', fallback: DEFAULT_CFG.hotkeyStop, handler: () => { if (operator) operator.stop('hotkey'); else if (agent) agent.stop(); } },
+    { key: 'hotkeyVoice', label: '开启/关闭语音监听', fallback: DEFAULT_CFG.hotkeyVoice, handler: () => toggleVoiceByHotkey() },
+    { key: 'hotkeyVoiceArm', label: '武装下一次语音', fallback: DEFAULT_CFG.hotkeyVoiceArm, handler: () => armNextVoice() },
   ];
   for (const d of defs) {
     const accel = String(cfg[d.key] || '').trim() || d.fallback;
@@ -434,15 +522,31 @@ function trayIconCandidates(platform) {
 }
 
 function buildTrayMenu() {
+  const voiceOn = !!(voice && voice.running);
+  const gate = normalizeGate(cfg.voiceGate);
+  const gateLabel = gate === 'open' ? '开放' : '唤醒词';
   return Menu.buildFromTemplate([
     { label: '打开操作栏…', click: () => showOperatorWindow() },
     { label: '停止当前运行', click: () => { if (operator) operator.stop('tray'); else if (agent) agent.stop(); } },
+    { type: 'separator' },
+    { label: (voiceOn ? '麦克风：开' : '麦克风：关') + ' · 点击' + (voiceOn ? '关闭' : '开启') + '语音监听', click: () => toggleVoiceByHotkey() },
+    { label: '武装下一次语音（门控：' + gateLabel + '）', click: () => armNextVoice() },
     { type: 'separator' },
     { label: '打开设置…', click: () => openSettingsWindow() },
     { label: '权限检查…', click: () => openPermissionsWindow(true) },
     { type: 'separator' },
     { label: '退出 DSDiveX', click: () => app.quit() },
   ]);
+}
+
+function refreshTray() {
+  if (!tray || (typeof tray.isDestroyed === 'function' && tray.isDestroyed())) return;
+  try {
+    const voiceOn = !!(voice && voice.running);
+    const gate = normalizeGate(cfg.voiceGate);
+    tray.setContextMenu(buildTrayMenu());
+    tray.setToolTip('DSDiveX · 操作员就绪 · 麦克风' + (voiceOn ? '开' : '关') + ' · 门控：' + (gate === 'open' ? '开放' : '唤醒词'));
+  } catch (_) {}
 }
 
 function createTray() {
@@ -459,7 +563,7 @@ function createTray() {
     const iconMissing = !img || img.isEmpty();
     if (iconMissing) { try { tray.setTitle('D'); } catch (_) {} }
     tray.setToolTip(iconMissing ? 'DSDiveX（无图标文件）' : 'DSDiveX · 操作员就绪');
-    tray.setContextMenu(buildTrayMenu());
+    refreshTray();
     try { tray.on('click', () => showOperatorWindow()); } catch (_) {}
   } catch (e) { console.error('tray create failed', e); }
 }
@@ -579,7 +683,7 @@ function setupIpc() {
       operator: operatorStatus(),
       warnings: hotkeyWarnings.slice(),
       control: controlBridge ? { url: controlBridge.url, host: controlBridge.host, port: controlBridge.port, discoveryPath: controlBridge.discoveryPath } : null,
-      voice: lastVoiceState,
+      voice: voicePublicState(),
       modelsDir: mc.dir,
       modelsOk: mc.ok,
       modelsProvider: modelProvider,
@@ -704,7 +808,7 @@ app.whenReady().then(async () => {
     cfg, helper, logDir: path.join(app.getPath('userData'), 'runs'),
     excludePid: process.pid, excludeOwners,
   });
-  operator = new OperatorControl({ getAgent: () => agent });
+  operator = new OperatorControl({ getAgent: () => agent, getVoice: () => voicePublicState() });
   if (asrMigrationWarning) { try { agent.log(asrMigrationWarning, 'warn'); asrMigrationWarning = ''; } catch (_) {} }
 
   annotation = new AnnotationWindow({ log: (m) => console.log('[annotation]', m) });
@@ -728,19 +832,33 @@ app.whenReady().then(async () => {
   voice = new VoiceService({
     modelsDir: localModelsDir(),
     log: (m, level) => { try { if (agent) agent.log(m, level); else console.log(m); } catch (_) {} },
-    onState: (s) => { lastVoiceState = s; broadcast('voice', s); },
+    onState: (s) => { lastVoiceState = Object.assign({}, lastVoiceState, s || {}); broadcastVoice(); },
     onFinal: (text, meta) => {
       const t = String(text || '').trim();
       if (!t || !agent) return;
-      broadcast('voice', { state: 'listening', lastText: t });
-      if (process.env.DSD_VOICE_DRYRUN) { console.log('[voice] dry-run 识别结果：' + t); return; }
-      try { agent.log(`[语音] ${t}`, 'user'); } catch (_) {}
+      const armed = voiceArmedUntil > Date.now();
+      const gate = evaluateVoiceGate({ text: t, gate: cfg.voiceGate, wakeWords: cfg.voiceWakeWords, armed });
+      if (!gate.accept) {
+        const reasonText = gate.reason === 'wake_only' ? '唤醒词后没有说话' : '未唤醒，已忽略';
+        console.log(`[语音] ${reasonText}：${t}`);
+        try { agent.log(`[语音] ${reasonText}：${t}`, 'warn'); } catch (_) {}
+        lastVoiceState = Object.assign({}, lastVoiceState, { state: 'listening', message: reasonText, lastText: t, ignored: true });
+        broadcastVoice();
+        return;
+      }
+      if (gate.reason === 'armed') voiceArmedUntil = 0;
+      const finalText = String(gate.text || '').trim();
+      if (!finalText) return;
+      lastVoiceState = Object.assign({}, lastVoiceState, { state: 'listening', message: '正在监听…', lastText: finalText, ignored: false });
+      broadcastVoice();
+      if (process.env.DSD_VOICE_DRYRUN) { console.log('[voice] dry-run 识别结果：' + finalText); return; }
+      try { agent.log(`[语音] ${finalText}`, 'user'); } catch (_) {}
       if (operator) {
-        Promise.resolve(operator.submit(t, { source: 'voice', meta })).then((r) => {
+        Promise.resolve(operator.submit(finalText, { source: 'voice', meta })).then((r) => {
           if (!r || r.ok === false) console.error('voice submit failed', r && r.error || 'unknown');
         }).catch((e) => console.error('voice submit failed', e));
       } else {
-        Promise.resolve(agent.submitUserInput(t, { source: 'voice', meta })).catch((e) => console.error('voice submit failed', e));
+        Promise.resolve(agent.submitUserInput(finalText, { source: 'voice', meta })).catch((e) => console.error('voice submit failed', e));
       }
     },
   });
@@ -755,6 +873,7 @@ app.whenReady().then(async () => {
     const discoveryPath = path.join(app.getPath('userData'), 'control.json');
     controlBridge = createControlBridge({
       control: operator,
+      helper,
       discoveryPath,
       port: Number(cfg.controlPort) || 0,
       log: (m) => console.log('[control] ' + m),

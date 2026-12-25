@@ -158,11 +158,15 @@
     box.className = '';
     if (v.state === 'speaking' || v.state === 'transcribing') box.classList.add(v.state);
     const textMap = {
-      starting: '语音加载中…', listening: '正在监听', speaking: '正在聆听…', transcribing: '转写中…', error: v.message || '语音不可用', off: '语音已关闭'
+      starting: '麦克风开 · 语音加载中…', listening: '麦克风开 · 正在监听', speaking: '麦克风开 · 正在聆听…',
+      transcribing: '麦克风开 · 转写中…', error: v.message || '语音不可用', off: '麦克风关'
     };
     // 用户说的话完整显示在独立区域；状态行只显示状态，不再截断用户文本
     if (v.lastText) showUserText(v.lastText);
-    const stText = textMap[v.state] || v.message || '';
+    $('userLabel').textContent = v.ignored ? '我说（已忽略）' : '我说';
+    const stText = v.ignored
+      ? (v.message || '未唤醒，已忽略')
+      : (v.armed && v.state === 'listening' && v.message ? v.message : (textMap[v.state] || v.message || ''));
     $('voiceText').textContent = stText;
     $('voiceText').title = stText;
     if (v.state === 'speaking') flash('聆听中…', '#38bdf8');

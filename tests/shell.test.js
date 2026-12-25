@@ -114,6 +114,17 @@ test('voice worker uses a Windows parent-process watchdog and keeps the macOS pp
   assert.ok(src.includes('sys.platform == "win32"'));
 });
 
+test('calling-side prescriptions are visible to agents and harness callers', () => {
+  const agents = read('AGENTS.md');
+  assert.ok(agents.includes('CALLING-SIDE PRESCRIPTIONS'));
+  assert.ok(agents.includes('Never ask the user for a DeepSeek official key'));
+  assert.ok(agents.includes('ctl helper') && agents.includes('ctl sequence'));
+  for (const rel of ['SOP.md', 'docs/operator-control.md', 'README.md', 'README.en.md']) {
+    const text = read(rel);
+    assert.ok(text.includes('CALLING-SIDE PRESCRIPTIONS') || text.includes('AGENTS.md'), rel + ' should point callers to the prescriptions');
+  }
+});
+
 test('README files document Windows source setup, permissions and voice defaults', () => {
   for (const rel of ['README.md', 'README.en.md']) {
     const text = read(rel);
@@ -141,7 +152,11 @@ test('Phase 2 operator control wiring is present in main, preload, settings and 
   assert.ok(main.includes('app.requestSingleInstanceLock()'));
   assert.ok(main.includes("loadFile(path.join(__dirname, 'src', 'operator.html'))"));
   assert.ok(main.includes('globalShortcut.register(accel, d.handler)'));
-  assert.ok(main.includes('hotkeyBar') && main.includes('hotkeyStop'));
+  assert.ok(main.includes('hotkeyBar') && main.includes('hotkeyStop') && main.includes('hotkeyVoice') && main.includes('hotkeyVoiceArm'));
+  assert.ok(main.includes('toggleVoiceByHotkey') && main.includes('stopVoiceByHotkey') && main.includes('armNextVoice'));
+  assert.ok(main.includes("require('./lib/voice-gate')"));
+  assert.ok(main.includes('evaluateVoiceGate({ text: t'));
+  assert.ok(read('src/operator.html').includes('id="micBadge"'));
   assert.ok(main.includes('打开操作栏…'));
   assert.ok(main.includes('停止当前运行'));
   assert.ok(main.includes('createControlBridge({'));
@@ -158,6 +173,7 @@ test('Phase 2 operator control wiring is present in main, preload, settings and 
 
   const settings = read('src/settings.html');
   assert.ok(settings.includes('id="voiceEnabled"'));
+  assert.ok(settings.includes('id="voiceGate"') && settings.includes('id="voiceWakeWords"'));
   assert.ok(settings.includes("voiceEnabled: $('voiceEnabled').checked"));
   assert.ok(settings.includes('Windows 默认关闭'));
 });

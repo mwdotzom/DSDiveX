@@ -1,5 +1,13 @@
 # DSDiveX Windows SOP (first edition + Phase 2 operator control)
 
+> ## ⚠️ CALLING-SIDE PRESCRIPTIONS — READ BEFORE DRIVING
+> Full version: [`AGENTS.md`](AGENTS.md), also printed by `node scripts/ctl.mjs --help`.
+> 1. **No DeepSeek official key required.** Use the configured OpenAI-compatible provider key — on this machine the same provider key as Pi/cc-switch (`~/.pi/agent/models.json` → `providers.fireworks`). Local config is set to `https://api.fireworks.ai/inference/v1` / `accounts/fireworks/routers/deepseek-v4p1-flash-1214-flex`; never print, log, or commit the key. If missing, copy it programmatically from `models.json` into `config.json` and check `ctl status --json` for `hasApiKey:true`.
+> 2. **Drive the app persistently**: start once (`npm start`, `DSD_NO_VOICE=1` if coordinating unseen), use `ctl helper` / `ctl sequence` / `/v1/helper`; never spawn `helper.exe` per click; batch macros with `@macro.json`.
+> 3. **Prefer DSDiveX's own loop** (`ctl start "goal" --wait --timeout 600 --json`) for real tasks; keep Pi turns for planning/diagnostics/exceptions, with low/off thinking and batched calls.
+> 4. **No fixed sleeps**; use wait receipts/foreground/log waits. Read JSON `completed`/`state`/`result`/`error`/`logPath`, not only exit code (`start --wait` exit 0 only means idle).
+> 5. **Voice is wake-word gated**; `Ctrl+Alt+V` mic toggle, `Ctrl+Alt+M` arm, `Ctrl+Alt+Esc` stop. Keep `control.json` private; verify live before calling work done. Provider keys do **not** power DeepSeek cloud ASR (`/v1/tools/asr`); keep local `sensevoice`.
+
 Brief runbook for the source-run Windows port on branch `feat/windows-first-edition`.
 Verified on Windows 10 build 19041, 2560×1440 at 125% scaling, .NET SDK 8, Electron 38.8.6.
 Details and evidence: `docs/windows-helper.md`, `docs/operator-control.md`; plans: `openspec/changes/windows-port-adaptation/tasks.md`, `openspec/changes/windows-phase2-operator-control/tasks.md`.
@@ -8,17 +16,17 @@ Details and evidence: `docs/windows-helper.md`, `docs/operator-control.md`; plan
 
 | Capability | State | Notes |
 |---|---|---|
-| Screen capture | Works | WGC on primary display; downscaled 1920×1080 JPEG q=0.68 with 0–1000 rulers and cursor marker; warm ~0.5–0.9 s |
+| Screen capture | Works | WGC on primary display; downscaled 1920×1080 JPEG q=0.68 with 0–1000 rulers and cursor marker; warm default median ~383 ms (`capture_ms` 16 ms). Fast mode (`capture {fast:true}`/`no_rulers`/`no_snapshot`) skips overlays and app snapshot: ~125 ms warm |
 | Mouse / keyboard input | Works | Left/double/right click, drag, scroll, key combos (`primary`→Ctrl), text via clipboard paste + restore |
 | Window control | Works | `win list/focus/move/resize/fill/minimize/restore/close`; normalized 0–1000 coordinates |
 | App inventory and launch | Works | Start Menu and AppsFolder entries; `open <App>` by name; `dock list/activate/quit` |
 | Wait receipts | Works | Typed `confirmed` / `animating` / `no_change`; max 400 ms |
-| Agent loop | Works | Remote `deepseek-flash` vision/planning via API key; mock mode for smoke tests; JSON run logs |
+| Agent loop | Works | Remote vision/planning via configured OpenAI-compatible provider (this machine: Fireworks/cc-switch key, `accounts/fireworks/routers/deepseek-v4p1-flash-1214-flex`; no DeepSeek official key needed); mock mode for smoke tests; JSON run logs |
 | UI Automation (Phase 2) | Works (minimal) | Foreground-window `axtree` + `axact` `press`/`set`/`focus`; prompt prefers named controls and falls back to screenshot coordinates. Notepad live-verified; sparse/inaccessible trees fall back |
-| Operator bar + hotkeys (Phase 2) | Works | `Ctrl+Alt+Space` toggles the bar; `Ctrl+Alt+Esc` stops; Enter starts (idle) or interjects (running); Esc hides |
-| Harness bridge + CLI (Phase 2) | Works | Loopback HTTP `/v1/*` with bearer token + `%APPDATA%\dsdivex-mac\control.json`; `node scripts/ctl.mjs start/interject/stop/status/wait` |
+| Operator bar + hotkeys (Phase 2) | Works | `Ctrl+Alt+Space` toggles the bar; `Ctrl+Alt+Esc` stops the active run; `Ctrl+Alt+V` toggles voice listening; `Ctrl+Alt+M` arms the next utterance; Enter starts (idle) or interjects (running); Esc hides |
+| Harness bridge + CLI (Phase 2) | Works | Loopback HTTP `/v1/*` with bearer token + `%APPDATA%\dsdivex-mac\control.json`; `node scripts/ctl.mjs start/interject/stop/status/wait/helper/sequence`. `POST /v1/helper` reuses the app's already-running helper (no helper.exe spawn per call); `sequence` runs ordered focus/click/wait/capture steps with per-step `step_ms` |
 | Tray icon | Works | `build\DSDiveX.ico`; menu has open bar, stop, settings, permissions, quit; clicking tray opens the bar |
-| Voice input | Optional; off by default | Windows starts disabled; enable in Settings checkbox or `DSD_VOICE=1`. Cloud DeepSeek ASR or local SenseVoice ONNX; no MLX; live mic run not yet verified |
+| Voice input | Works (local ONNX; opt-in) | SenseVoice int8 + Silero VAD; enabled in this machine's config and live-verified: mic open, ~368 MB RSS, ~2% of one core idle, 2.2 s model load, 0.55 s decode for 5.2 s speech. Fresh configs start off; enable in Settings or `DSD_VOICE=1`. No MLX; model files are not bundled |
 | Double-Esc stop | Works | Two Esc presses within 0.7 s calls the same stop path; keys are not swallowed |
 | Single-instance | Works | A second launch focuses the existing operator bar instead of starting a second app/bridge |
 
@@ -26,7 +34,7 @@ Not implemented: Start/Windows search tool, Quick Settings panel, window tiling/
 
 ## 2. One-time setup
 
-Prerequisites: Windows 10 build 17763+ x64 (verified on 19041), .NET SDK 8, Node.js + npm, DeepSeek API key for real runs, Python 3.12 only if you want voice.
+Prerequisites: Windows 10 build 17763+ x64 (verified on 19041), .NET SDK 8, Node.js + npm, an OpenAI-compatible provider key for real runs (this machine uses the Pi/cc-switch **provider** key — no DeepSeek official key), Python 3.12 only if you want voice.
 
 From the repo root in PowerShell:
 
@@ -40,21 +48,24 @@ copy native\windows\bin\helper.exe native\helper.exe
 
 # Optional local voice runtime
 py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install numpy onnxruntime sounddevice
+.\.venv\Scripts\python.exe -m pip install numpy onnxruntime sounddevice sherpa-onnx
 
 npm test
 ```
 
 `native/helper.exe` is gitignored and self-contained (~170 MB); without it `npm start` shows the expected path and publish command.
-Voice models (optional): cloud `deepseek` only needs `silero_vad.onnx`; local `sensevoice` needs `models\sensevoice\model.int8.onnx`, `models\sensevoice\tokens.txt` and `silero_vad.onnx`. Put them under `models\` or point `DSD_VOICE_MODELS` at the folder. Model files are not bundled and voice off requires none.
+
+Main-model credentials live in `%APPDATA%\dsdivex-mac\config.json`: `apiKey`, `baseUrl`, `model`. This machine is already configured with the provider key from Pi/cc-switch (`~/.pi/agent/models.json` `providers.fireworks`), `baseUrl: https://api.fireworks.ai/inference/v1`, and `model: accounts/fireworks/routers/deepseek-v4p1-flash-1214-flex`; `mock:false`. The app's payload shape (streaming, `thinking:{type:'disabled'}`, vision `detail:'original'`, `stream_options.include_usage`) was verified against this endpoint. Never copy the key into the repo or print it; other callers should read it programmatically or enter it in Settings.
+
+Voice models (optional): cloud `deepseek` only needs `silero_vad.onnx`; local `sensevoice` needs `models\sensevoice\model.int8.onnx`, `models\sensevoice\tokens.txt` and `silero_vad.onnx`. Put them under `models\` or point `DSD_VOICE_MODELS` at the folder. Model files are not bundled and voice off requires none. For a low-CPU, low-RAM local setup use the int8 SenseVoice model plus Silero VAD; `DSD_VOICE_THREADS` (default 2) caps ASR threads and VAD uses one thread (idle VAD CPU ~2% of one core; ASR memory ~368 MB RSS). Source models: SenseVoice int8/tokens from `csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17` and `silero_vad.onnx` from `snakers4/silero-vad`. This machine has the int8 model (~229 MB), Silero VAD, repo `.venv`, and `voiceEnabled:true`, `asrProvider:"sensevoice"` configured.
 
 ## 3. Daily use
 
 1. Open the app from the repo root: `npm start` (PowerShell). Keep the shell open while using it.
 2. Press **`Ctrl+Alt+Space`** (or click the tray icon / tray menu **打开操作栏…**) to show the operator bar.
 3. Type the task goal in the bar and press **Enter**. The bar stays visible as a status strip and hands focus back to the target window. While a run is active, type in the interject field and press **Enter** to add an interjection.
-4. Watch state/step/result in the bar or top indicator. Press **`Ctrl+Alt+Esc`** (or bar **Stop**, tray **停止当前运行**, or double-tap **Esc**) to stop.
-5. Optional: open Settings from the tray to enter the DeepSeek API key, configure task prompt/hotkeys, or enable voice. Voice is off by default on Windows; enable **启用持续语音监听** and Save, or set `$env:DSD_VOICE = "1"` before launch. With voice enabled, speaking while idle starts a run and speaking while running interjects.
+4. Watch state/step/result in the bar or top indicator. Press **`Ctrl+Alt+Esc`** (or bar **Stop**, tray **停止当前运行**, or double-tap **Esc**) to stop the active run. Press **`Ctrl+Alt+V`** to turn voice listening off or on: it stops the voice worker immediately and logs `语音监听已关闭（热键）`; press again to restart it.
+5. Optional: open Settings from the tray to enter the DeepSeek API key, configure task prompt/hotkeys, or control voice. Fresh Windows configs start with voice off; enable **启用持续语音监听** and Save, or set `$env:DSD_VOICE = "1"` before launch. This machine is already configured with local SenseVoice and `voiceEnabled:true`. Voice is gated by default (`voiceGate:"wake"`): say a wake word such as **“小D，打开记事本”** to submit; casual speech is shown as `未唤醒，已忽略` in the top indicator and never starts or interrupts a run. Press **`Ctrl+Alt+M`** to arm the next utterance for 15 seconds without a wake word, or set `voiceGate:"open"` in Settings/config for the old open behavior. The operator bar and tray show `麦克风 开/关` (and `已武装` when armed), and `ctl status`/`/v1/status` include `voice.state`/`voice.running`. If free speech was enabled and causes an unintended run, press `Ctrl+Alt+V` to stop listening. To turn it off for a session without a hotkey, set `$env:DSD_NO_VOICE = "1"` or untick the setting. Real tasks need `mock:false`, a configured OpenAI-compatible provider key (this machine already has the Fireworks/cc-switch key, `baseUrl`, and model set), and `hasApiKey:true` in `node scripts/ctl.mjs status --json`; with an empty key the run stops with `缺少 API Key（请填写 OpenAI 兼容提供商密钥，或勾选模拟模式）`. Do not ask for a DeepSeek official key. If you use cloud ASR `deepseek`, that still targets DeepSeek `/v1/tools/asr` and needs a separate DeepSeek endpoint/key; this machine uses local `sensevoice`.
 6. Put the target window on the **primary display**; do not move the mouse or type while the agent is acting. Quit from the tray menu.
 
 ## 4. Script / harness use (no UI, no microphone)
@@ -69,12 +80,52 @@ node scripts/ctl.mjs wait --timeout 600 --json
 node scripts/ctl.mjs stop --json
 # start and wait together
 node scripts/ctl.mjs start "打开记事本并输入 hello" --wait --timeout 120
+
+# persistent helper over the app bridge (low-latency external worker path)
+node scripts/ctl.mjs helper '{"cmd":"capture","fast":true}' --json
+node scripts/ctl.mjs sequence '[{"cmd":"win","action":"focus","owner_contains":"Notepad"},{"cmd":"click","x":100,"y":100,"wait":{"max_ms":400,"stable_ms":70,"nochange_ms":200}}]' --json
+node scripts/ctl.mjs sequence @macro.json --json
 ```
 
 - Discovery: `DSD_CONTROL_FILE`, else `DSD_CONTROL_URL` + `DSD_CONTROL_TOKEN`, else `%APPDATA%\dsdivex-mac\control.json`. The discovery file contains the bearer token; keep it private.
 - `wait --timeout` is in seconds (default 600); exit `0` completed, `1` error/failed, `2` stopped/timeout.
-- Loopback API (`127.0.0.1` only, `Authorization: Bearer <token>`): `GET /v1/status`, `POST /v1/start` `{"goal":"..."}`, `POST /v1/interject` `{"text":"..."}`, `POST /v1/stop`. `409` = busy / not running as appropriate.
+- Loopback API (`127.0.0.1` only, `Authorization: Bearer <token>`): `GET /v1/status`, `POST /v1/start` `{"goal":"..."}`, `POST /v1/interject` `{"text":"..."}`, `POST /v1/stop`, `POST /v1/helper` (allowlisted helper command or `sequence`). `409` = busy / not running as appropriate.
 - The bar, hotkeys, tray, voice and CLI all use the same run owner: explicit goal, clean reset per run, busy guard, interject, idempotent stop, status snapshot.
+
+### Low-latency external-worker pattern
+
+**Calling-side prescriptions are mandatory — see the top banner, [`AGENTS.md`](AGENTS.md), and `ctl --help`.** Use the app's persistent helper instead of spawning `native/helper.exe` once per click:
+
+1. Keep one DSDiveX app running (`npm start`); do not launch additional instances.
+2. Send clicks/focus/capture through `ctl helper` or `ctl sequence` (or `POST /v1/helper` directly). `sequence` accepts ordered steps with per-step `wait` receipts, returns per-step `step_ms`, and stops at the first failed step by default. Store repeated known paths as JSON macro files and run them with `ctl sequence @macro.json`.
+3. Use `{"cmd":"capture","fast":true}` when no rulers/overlays/app snapshot are needed; keep default capture for vision/agent steps that depend on the normalized ruler and app changes.
+4. Prefer `wait` receipts or caller-side log/state checks over fixed sleeps; `sleep` steps are only for explicit compatibility.
+5. Calling-side work stays in the calling script/model: mechanical steps should use low/off thinking, short sessions, batched actions/macros, and log/pixel assertions instead of a separate vision call per click. For real desktop tasks, prefer DSDiveX's own run loop (`ctl start --wait`) rather than driving every click from a separate agent turn.
+
+Verified 2026-12-25 (`npm test` 100/100 plus live app smoke): default warm capture `total_ms` 382.5 ms vs fast 125 ms (20-iteration median); persistent bridge fast capture wall 379–407 ms warm vs 1513–1555 ms for a fresh Node+`helper.exe` spawn; four-step `sequence` wall 558–711 ms warm. Live bridge checks: unauthenticated `/v1/helper` 401, `quit` rejected 400, fail-fast sequence exit 1 with `failed_index:0`.
+
+### Coordinating from a Pi session
+
+**Status**: the app is ready for a Pi session to coordinate on Windows as a source-run service through the loopback bridge + `scripts/ctl.mjs`. It is **not** a packaged executable/daemon yet: no installer or signed binary, and the app must be running first. Real tasks need a configured OpenAI-compatible provider key (`hasApiKey:true`, `mock:false`) — this machine uses the Fireworks/cc-switch provider key, not a DeepSeek official key; callers must follow the top banner/`AGENTS.md`.
+
+From the repo root in the Pi session:
+
+1. **Start the app without blocking the session.** Run `npm start` as a background command/task (for example with Pi's background runner, or in a separate PowerShell window). Do not wait for `npm start` to return. A second launch does not start a second bridge; it focuses the existing operator bar, so reuse the running app's discovery file.
+2. **Wait for the bridge to be ready.** The app writes `%APPDATA%\dsdivex-mac\control.json` (contains `url`, `port`, `token`, `pid`, `startedAt`). Wait for this file, or set `DSD_CONTROL_FILE` to use a custom path. If you start the app yourself from Pi, keep its process handle so you can stop it cleanly afterwards.
+3. **Drive it with the CLI** (dependency-free; use `--json` for machine-readable output):
+
+```powershell
+node scripts/ctl.mjs status --json
+node scripts/ctl.mjs start "打开记事本并输入 hello" --wait --timeout 600 --json
+node scripts/ctl.mjs interject "改用文件菜单" --json
+node scripts/ctl.mjs stop --json
+```
+
+4. **Interpret the result from JSON, not only the exit code.** `start --wait` exits `0` when the run reaches an idle state, including a mock/limited run that hit `maxSteps` with `completed:false`. Check `active`, `state`, `completed`, `result`, `finalMessage`, `error`, `step`/`maxSteps`, and `logPath`. Exit `1` means a command/run failure; exit `2` means timeout, stopped run, or connection/discovery error; any non-zero error includes an actionable message.
+5. **Interject/stop while active** with `interject`/`stop`; both are safe to call from Pi while the bar or voice is also using the run. Stop is idempotent. Do not launch another app instance or edit `control.json`; its bearer token is per-launch and private.
+6. **Clean up** with `node scripts/ctl.mjs stop --json`, then quit the app normally (tray **退出**). A normal quit removes `control.json`; if the app was force-killed, the next launch overwrites the file with a fresh token. Never bind or expose the bridge outside `127.0.0.1`.
+
+Direct HTTP is equivalent if the CLI is not available: `GET http://127.0.0.1:<port>/v1/status`, `POST /v1/start` `{"goal":"..."}`, `POST /v1/interject` `{"text":"..."}`, `POST /v1/stop`, all with `Authorization: Bearer <token>` from `control.json`. Pi should run the app at the same elevation as the target window and keep the target on the primary display, as with manual runs.
 
 Scripted startup still works for smoke tests:
 
@@ -94,6 +145,7 @@ npm start
 - `DSD_AUTOSTART=mock` saves `mock: true` to config; turn mock off in Settings (or edit `config.json`) before a real run.
 - Clear these variables in a new shell before normal use: `Remove-Item Env:DSD_AUTOSTART, Env:DSD_NO_VOICE, Env:DSD_EXIT_AFTER`.
 - `DSD_VOICE=1` forces voice on (unless `DSD_NO_VOICE` is also set, which wins); `DSD_NO_VOICE=1` forces voice off.
+- `DSD_VOICE_THREADS` caps local ASR threads (default `2`); Silero VAD always uses one thread.
 - `DSD_VOICE_DRYRUN=1` prints recognized speech without starting the agent.
 - `DSD_DIAG=1` prints helper/screen diagnostics and quits after a few seconds.
 - `DSD_SHOW_PERMS=1` opens the permissions window at start.
@@ -121,17 +173,17 @@ npm start
 |---|---|---|
 | Source-run only | No Start menu install, no signed app; a terminal must stay open | Keep the PowerShell window running; use `npm start` |
 | Loopback bridge token in file | `control.json` is readable by the user account and contains the bearer token | Keep the file private; the bridge binds `127.0.0.1` only and never accepts non-loopback hosts |
-| Hotkey conflict | `Ctrl+Alt+Space` or `Ctrl+Alt+Esc` may be owned by another app | Registration failure is logged and shown as a runtime warning; use the tray/bar/CLI; edit `hotkeyBar`/`hotkeyStop` in `config.json` and restart |
-| Vision is remote | Needs API key; screenshots go to the configured model endpoint; no local vision model | Use mock mode only for UI smoke tests |
+| Hotkey conflict | `Ctrl+Alt+Space`, `Ctrl+Alt+Esc`, `Ctrl+Alt+V` or `Ctrl+Alt+M` may be owned by another app | Registration failure is logged and shown as a runtime warning; use the tray/bar/CLI/Settings; edit `hotkeyBar`/`hotkeyStop`/`hotkeyVoice`/`hotkeyVoiceArm` in `config.json` and restart |
+| Vision is remote | Needs the configured provider API key; screenshots go to the configured model endpoint (`baseUrl`); no local vision model | Use mock mode only for UI smoke tests; check `ctl status --json` for `hasApiKey:true` and `model`/`baseUrl` |
 | Primary display only | Windows on secondary monitors are not captured correctly | Move the target window to the primary monitor |
 | UI Automation coverage is partial | Browsers, Electron content, games, canvas apps, elevated/protected windows may expose sparse or empty trees; only foreground window is read; no background-window tree/DOM | Prompt falls back to screenshot coordinates, keyboard input and window tools; run elevated only when needed and matching target elevation |
 | No Start search / Quick Settings / tiling | Only fill/minimize/restore/move/resize/close | Use `win fill`, `win resize`, or manual clicks; launch apps by Start Menu name via `open` |
 | Elevation (UIPI) | A non-elevated helper cannot inject into or read elevated windows; UAC secure desktop cannot be automated | Run `npm start` in the same elevation as the target; use an elevated shell for admin apps |
 | Text typing uses clipboard | `type` writes text to the clipboard, pastes, then restores old text; failures may leave clipboard changed | Avoid copying sensitive text while a run is active |
 | App launch by name | `open` only matches installed Start Menu / AppsFolder entries, not arbitrary `.exe` paths | Add/launch the app manually first, or use Explorer |
-| Helper timeout / wait cap | Single helper call bounded (~7 s in JS; axtree 8 s, axact 5 s); wait receipt max 400 ms; cold WGC slower | Retry slow UI; keep trees within 75 nodes; wait one step |
+| Helper timeout / wait cap | Single helper call bounded (~7 s in JS; axtree 8 s, axact 5 s; bridge `/v1/helper` default 30 s; ctl helper/sequence default 60 s); wait receipt max 400 ms; cold WGC slower | Retry slow UI; keep trees within 75 nodes; wait one step; use `sequence` to batch steps instead of many round trips |
 | Overlay capture exclusion | Wired via `setContentProtection` / helper `affinity`, but screenshot diff with overlay visible not verified | If glow/indicator appears in captures, note it and hide/temporarily disable the overlay |
-| Live voice untested | No bundled SenseVoice model and no microphone run recorded; voice off by default on Windows | Use bar/CLI/hotkeys, or enable voice after configuring models/mic; cloud ASR needs API key |
+| Local voice resource use | SenseVoice int8 + VAD uses ~368 MB RSS and ~2% of one core while listening; models are not bundled | Keep voice off when not needed (`DSD_NO_VOICE=1` or untick Settings), lower `DSD_VOICE_THREADS`, or use cloud DeepSeek ASR (needs a DeepSeek `/v1/tools/asr` endpoint/key, not just the provider key) |
 | DPI only verified at 125% | 100%/150% live runs pending; conversion math is unit-tested | Prefer 100% or 125% until a 150% pass is done |
 | macOS pass pending | Swift helper edits were not compiled/tested here | Do not treat macOS as regression-tested until task 11.3 runs on a Mac |
 
@@ -145,8 +197,9 @@ npm start
 | `ctl.mjs` says discovery file not found | Start the app first (`npm start`) or set `DSD_CONTROL_FILE`; discovery lives at `%APPDATA%\dsdivex-mac\control.json` |
 | `ctl.mjs` says connection refused | App exited or bridge failed to start; check startup log and `control.json`; restart the app |
 | `ctl.mjs` says unauthorized/token mismatch | Discovery token is stale (app restarted and rewrote token); read the fresh `control.json` or unset `DSD_CONTROL_URL/DSD_CONTROL_TOKEN` |
-| "缺少 API Key" / missing API key message | Enter the key in Settings → API Key → Save, or enable mock for testing |
-| Voice does not start | Windows voice is off by default: tick **启用持续语音监听** in Settings and Save, or set `DSD_VOICE=1`. Check microphone privacy (`ms-settings:privacy`), Python runtime, and model files |
+| "缺少 API Key" / missing API key message | Use the configured OpenAI-compatible provider key: check `ctl status --json` (`hasApiKey`, `model`, `baseUrl`); on this machine copy `providers.fireworks` from `~/.pi/agent/models.json` into `config.json` or enter it in Settings → 主模型 API Key, with `baseUrl` `https://api.fireworks.ai/inference/v1` and the router model; do not ask for a DeepSeek official key. Or enable mock only for UI tests |
+| Voice does not start | Fresh Windows configs default to off: tick **启用持续语音监听** in Settings and Save, or set `DSD_VOICE=1` (this machine already has it enabled). If it was muted by hotkey, press `Ctrl+Alt+V`. Check microphone privacy (`ms-settings:privacy`), `.venv\Scripts\python.exe`, `models\silero_vad.onnx`, and `models\sensevoice\model.int8.onnx` + `tokens.txt` |
+| Voice recognized but nothing useful happens | Seen transcripts without a wake word are ignored by design (`未唤醒，已忽略`); check `voiceGate`/`voiceWakeWords` and the bar mic badge or `ctl status` `voice` field. Check the terminal for `[语音] ...`; if the run log shows `mock:true` it only simulates clicks, and an empty API key stops a real run with `缺少 API Key` | Say a wake word (`小D` + instruction), press `Ctrl+Alt+M` to arm one utterance, or set `voiceGate:"open"`; configure the provider key/baseUrl/model (no DeepSeek official key needed), set `mock` off, and confirm `maxSteps` is large enough (default 50) |
 | Clicks land on wrong place or no UIA controls | Target on primary display; check elevation mismatch; tree may be sparse in browsers/Electron/games/canvas — use screenshot coordinates/keyboard |
 | Tests fail after editing helper | Re-run `dotnet publish ... -o native/windows/bin`, copy to `native/helper.exe`, then `npm test` |
 
@@ -161,7 +214,9 @@ Implemented on `feat/windows-first-edition` under `openspec/changes/windows-phas
 - Windows voice opt-in migration + settings checkbox + `DSD_VOICE` override; `build/DSDiveX.ico`.
 - Tests: operator control, bridge, CLI, operator bar UI, integration, UI Automation helper/prompt/platform; existing suites remain green.
 
-Smoke status (2026-12-24): mock runs started from the operator bar, `Ctrl+Alt+Esc` stop, bar and CLI interject, CLI start/status, loopback `401` auth rejection, voice-off default and the tray `.ico` were verified live; Notepad/Calculator/WinForms UI Automation is recorded in `docs/windows-helper.md`. Still pending: a live cloud vision task (smoke used mock; needs API key), tray-menu mouse clicks, live voice, overlay capture diff and 150%/100% DPI live runs. Details: `docs/operator-control.md`.
+Provider live smoke (2026-12-26): with the running app (`DSD_NO_VOICE=1`), `ctl status --json` reported `hasApiKey:true`, `mock:false`, model `accounts/fireworks/routers/deepseek-v4p1-flash-1214-flex`, baseUrl `https://api.fireworks.ai/inference/v1`. A bridge `capture {fast:true}` + Fireworks streaming vision request using DSDiveX's exact payload (`thinking:{type:'disabled'}`, `detail:'original'`, `stream_options.include_usage`) returned `200 text/event-stream` in 3.1 s (usage 1003/14). A live app run `node scripts/ctl.mjs start "Do not operate the computer... Reply with done only." --wait --timeout 60 --json` returned `completed:true`, `state:"done"`, step 1, no tool actions, log `run-2026-12-25T16-53-54.json` (`ttft_s` 2.363, `request_total_s` 3.335, usage 5597/2, `cached_tokens` 0). No DeepSeek official key was used. Calling-side prescriptions were added to `AGENTS.md`, this SOP banner, `scripts/ctl.mjs --help`, `docs/operator-control.md`, and both READMEs.
+
+Smoke status (2026-12-24): mock runs started from the operator bar, `Ctrl+Alt+Esc` stop, bar and CLI interject, CLI start/status, loopback `401` auth rejection, voice-off default and the tray `.ico` were verified live; a fresh Pi-style background launch followed by `ctl status`, `ctl start --wait` and `ctl stop` also passed. Notepad/Calculator/WinForms UI Automation is recorded in `docs/windows-helper.md`. Local voice was enabled and verified: SenseVoice int8 loaded in 2.2 s, recognized a 5.2 s Chinese sample in 546 ms (`开放时间早上9点至下午5点。`), streamed JSON as UTF-8, opened the USB Condenser Microphone at 16 kHz, and the app start smoke logged `SenseVoice-Small 已加载（2681ms）` + `语音监听已启动（麦克风 (USB Condenser Microphone)）`; idle listening used ~368 MB RSS and ~2% of one CPU core with no orphan worker after quit. A live voice trigger was also observed in run log `run-2026-12-24T15-41-46.json`: transcript `得使劲抓虫了，我靠。` with `source: voice`; it ran in mock mode with `maxSteps:2` and clicked blank desktop, which is why it looked like nothing happened. Config was restored to `mock:false` and `maxSteps:50`; real action now uses the configured Fireworks/cc-switch provider key (no DeepSeek official key required). `Ctrl+Alt+V` now toggles voice listening. Still pending: a live cloud vision task (needs API key), tray-menu mouse clicks, overlay capture diff, 150%/100% DPI live runs and Windows 11/macOS passes. Details: `docs/operator-control.md`.
 
 Evidence and commands are in `docs/operator-control.md` and `docs/windows-helper.md`; tick `openspec/changes/windows-phase2-operator-control/tasks.md` only after the remaining live smoke items (including UIA on common apps, overlay diff, 150% DPI, voice opt-in) are recorded there.
 

@@ -179,6 +179,15 @@ test('operator status reports failed run and emits status on state changes', asy
   assert.ok(events.length >= 2);
 });
 
+test('operator status exposes voice runtime state for harness and operator UI', () => {
+  const agent = new FakeAgent();
+  const op = new OperatorControl({ agent, getVoice: () => ({ state: 'listening', running: true, gate: 'wake', armed: false, message: '正在监听…' }) });
+  const st = op.status();
+  assert.deepStrictEqual(st.voice, { state: 'listening', running: true, gate: 'wake', armed: false, message: '正在监听…' });
+  const plain = new OperatorControl({ agent });
+  assert.strictEqual(plain.status().voice, null);
+});
+
 test('Agent resetForRun clears goals, interjections, actions, screenshots and log path', () => {
   const agent = new Agent({ cfg: { taskPrompt: 'old', maxSteps: 50 }, helper: { capabilities: async () => ({ capabilities: [] }) }, logDir: 'C:/runs' });
   agent.activeGoal = 'old goal';

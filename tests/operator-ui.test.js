@@ -125,7 +125,7 @@ function createHarness(html, bridge) {
 
 test('operator.html exposes all required controls with labels, ARIA and dark theme', () => {
   const requiredIds = [
-    'dot', 'state', 'step', 'msg', 'hideBtn', 'goalLine', 'goalText',
+    'dot', 'state', 'step', 'msg', 'micBadge', 'hideBtn', 'goalLine', 'goalText',
     'goal', 'startBtn', 'interject', 'interjectBtn', 'stopBtn',
     'interjections', 'interjectCount', 'interjectList', 'result', 'error', 'hint'
   ];
@@ -150,6 +150,15 @@ test('operator.html exposes all required controls with labels, ARIA and dark the
   assert.ok(HTML.includes('min-width: 420px') && HTML.includes('max-width: 480px'), 'bar width should stay compact');
   assert.ok(HTML.includes(':focus-visible') && HTML.includes('outline: 2px solid'), 'focus outlines should be visible');
   assert.ok(HTML.includes('Ctrl+Enter'), 'keyboard hint should document Ctrl+Enter');
+});
+
+test('operator.html shows a microphone badge driven by operator status and voice events', () => {
+  const script = inlineScripts(HTML).join('\n');
+  assert.ok(tagForId(HTML, 'micBadge').includes('aria-label="麦克风状态"'));
+  assert.ok(script.includes('function applyVoice(voice)'));
+  assert.ok(script.includes("if (raw.voice) applyVoice(raw.voice)"));
+  assert.ok(script.includes("typeof window.dsapi.onVoice === 'function'"));
+  assert.ok(script.includes('麦克风 开') && script.includes('麦克风 关') && script.includes('已武装'));
 });
 
 test('operator.html uses window.dsapi.operator with window.dsd.operator fallback and preview stub', () => {

@@ -53,7 +53,7 @@ async function createStub(options = {}) {
   const pollsBeforeIdle = options.pollsBeforeIdle ?? 1;
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsdivex-ctl-'));
   const discoveryFile = path.join(tmpDir, 'control.json');
-  const record = { startCount: 0, statusPolls: 0, stopCount: 0, interjections: [] };
+  const record = { startCount: 0, statusPolls: 0, stopCount: 0, interjections: [], helperBodies: [] };
   const snapshot = {
     ok: true,
     active: false,
@@ -191,7 +191,29 @@ async function createStub(options = {}) {
       return;
     }
 
-    if (['/v1/status', '/v1/start', '/v1/interject', '/v1/stop'].includes(pathname)) {
+    if (req.method === 'POST' && pathname === '/v1/helper') {
+      const body = await readJsonBody(req);
+      if (body === null) { sendJson(res, 400, { ok: false, error: 'bad_request' }); return; }
+      record.helperBodies.push(body);
+      if (body.cmd === 'sequence') {
+        const steps = Array.isArray(body.steps) ? body.steps : [];
+        sendJson(res, 200, {
+          ok: true,
+          count: steps.length,
+          results: steps.map((s, i) => ({ ok: true, step_ms: i + 1, cmd: s && s.cmd })),
+          total_ms: steps.length,
+        });
+        return;
+      }
+      if (body.cmd === 'bad') {
+        sendJson(res, 200, { ok: false, error: 'step_failed', failed_index: 0, results: [] });
+        return;
+      }
+      sendJson(res, 200, { ok: true, echo: body });
+      return;
+    }
+
+    if (['/v1/status', '/v1/start', '/v1/interject', '/v1/stop', '/v1/helper'].includes(pathname)) {
       sendJson(res, 405, { ok: false, error: 'method_not_allowed' });
       return;
     }
@@ -332,6 +354,8 @@ test('module exports pure helpers without running the CLI on import', async () =
 test('--help prints usage and exits 0', async () => {
   const r = await runCtl(['--help']);
   assert.strictEqual(r.code, 0, r.stderr);
+  assert.match(r.stdout, /CALLING-SIDE PRESCRIPTIONS/);
+  assert.match(r.stdout, /Never ask for or wait on a DeepSeek official API key/);
   assert.match(r.stdout, /Usage:/);
   assert.match(r.stdout, /start "<goal>"/);
   assert.match(r.stdout, /--timeout <seconds>/);
@@ -569,6 +593,67 @@ test('connection refused reports that DSDiveX is not running', async () => {
     assert.strictEqual(r.stdout, '');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('helper and sequence commands POST JSON to /v1/helper', async () => {
+  const stub = await createStub();
+  try {
+    const single = await runCtl(['helper', '{"cmd":"capture","fast":true}', '--json'], {
+      env: { DSD_CONTROL_FILE: stub.discoveryFile },
+    });
+    assert.strictEqual(single.code, 0, single.stderr);
+    assert.deepStrictEqual(parseSingleJson(single.stdout), { ok: true, echo: { cmd: 'capture', fast: true } });
+
+    const seq = await runCtl(['sequence', '[{"cmd":"win","action":"focus"},{"cmd":"sleep","ms":5}]', '--json'], {
+      env: { DSD_CONTROL_FILE: stub.discoveryFile },
+    });
+    assert.strictEqual(seq.code, 0, seq.stderr);
+    const seqData = parseSingleJson(seq.stdout);
+    assert.strictEqual(seqData.count, 2);
+    assert.strictEqual(seqData.results[0].cmd, 'win');
+    assert.strictEqual(stub.record.helperBodies.length, 2);
+    assert.deepStrictEqual(stub.record.helperBodies[1], {
+      cmd: 'sequence',
+      steps: [{ cmd: 'win', action: 'focus' }, { cmd: 'sleep', ms: 5 }],
+    });
+
+    const seqObj = await runCtl(['sequence', '{"steps":[{"cmd":"sleep","ms":1}],"continue_on_error":true}', '--json'], {
+      env: { DSD_CONTROL_FILE: stub.discoveryFile },
+    });
+    assert.strictEqual(seqObj.code, 0, seqObj.stderr);
+    assert.strictEqual(parseSingleJson(seqObj.stdout).count, 1);
+    assert.strictEqual(stub.record.helperBodies[2].continue_on_error, true);
+
+    const seqFile = path.join(stub.tmpDir, 'macro.json');
+    fs.writeFileSync(seqFile, JSON.stringify([{ cmd: 'sleep', ms: 1 }]));
+    const seqFromFile = await runCtl(['sequence', `@${seqFile}`, '--json'], {
+      env: { DSD_CONTROL_FILE: stub.discoveryFile },
+    });
+    assert.strictEqual(seqFromFile.code, 0, seqFromFile.stderr);
+    assert.strictEqual(parseSingleJson(seqFromFile.stdout).count, 1);
+    assert.deepStrictEqual(stub.record.helperBodies[3], { cmd: 'sequence', steps: [{ cmd: 'sleep', ms: 1 }] });
+
+    const failed = await runCtl(['helper', '{"cmd":"bad"}', '--json'], {
+      env: { DSD_CONTROL_FILE: stub.discoveryFile },
+    });
+    assert.strictEqual(failed.code, 1);
+    assert.strictEqual(parseSingleJson(failed.stdout).error, 'step_failed');
+    assert.match(failed.stderr, /step_failed/);
+
+    const invalid = await runCtl(['helper', '{not-json', '--json'], {
+      env: { DSD_CONTROL_FILE: stub.discoveryFile },
+    });
+    assert.strictEqual(invalid.code, 1);
+    assert.match(invalid.stderr, /valid JSON/i);
+
+    const missing = await runCtl(['sequence', '{"steps":"nope"}', '--json'], {
+      env: { DSD_CONTROL_FILE: stub.discoveryFile },
+    });
+    assert.strictEqual(missing.code, 1);
+    assert.match(missing.stderr, /steps array/i);
+  } finally {
+    await stub.close();
   }
 });
 

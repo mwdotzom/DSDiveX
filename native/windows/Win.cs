@@ -222,7 +222,7 @@ internal static class Win
         var (sw, sh) = ScreenSize();
         var (cx, cy) = (0, 0);
         Native.GetCursorPos(out var cp); cx = cp.x; cy = cp.y;
-        var caps = new List<string> { "capture", "input", "type", "key", "axtree", "axact", "windows", "apps", "quickstate", "perms" };
+        var caps = new List<string> { "capture", "input", "type", "key", "axtree", "axact", "windows", "apps", "quickstate", "perms", "sequence" };
         var outDict = new Dictionary<string, object>
         {
             ["ok"] = true,

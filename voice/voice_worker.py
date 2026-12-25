@@ -29,6 +29,13 @@ try:
 except ImportError:  # numpy is required at runtime; keep helper functions importable in tests
     np = None
 
+# JSON protocol is UTF-8 regardless of the Windows console/list redirect code page.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 
 def emit(obj):
     sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
@@ -162,18 +169,35 @@ def main():
     ap.add_argument("--device", default="")
     ap.add_argument("--wav", default="", help="offline test: feed a 16k mono wav through the VAD state machine")
     ap.add_argument("--mute-ms", type=int, default=0, help="ignore microphone for N ms after model load (startup sound)")
+    ap.add_argument("--parent-pid", type=int, default=0, help="host process pid to watch (default: os.getppid())")
     ap.add_argument("--cloud", action="store_true", help="cloud ASR mode: do not load local ASR; emit segment WAVs instead")
     ap.add_argument("--engine", choices=["sensevoice", "qwen3mlx"], default="sensevoice", help="local ASR engine")
     ap.add_argument("--mlx-model", default="", help="local directory of Qwen3-ASR MLX model (qwen3mlx engine)")
     ap.add_argument("--hotwords", default="", help="hotword context string (qwen3mlx engine; placed in system prompt)")
     ap.add_argument("--max-context", type=int, default=2048,
                     help="qwen3mlx 总上下文预算（系统提示+热词+音频token+生成token），默认 2048")
+    default_threads = max(1, min(4, int(os.environ.get("DSD_VOICE_THREADS", "2") or 2)))
+    ap.add_argument("--threads", type=int, default=default_threads,
+                    help="CPU threads for local ASR (default 2, env DSD_VOICE_THREADS)")
     args = ap.parse_args()
 
     import onnxruntime as ort
     import sounddevice as sd
 
-    vad_sess = ort.InferenceSession(args.vad, providers=["CPUExecutionProvider"])
+    # VAD is tiny and runs every 32 ms: keep it on one thread and disable the
+    # CPU memory arena so always-on listening stays low-latency and low-RAM.
+    vad_opts = ort.SessionOptions()
+    vad_opts.intra_op_num_threads = 1
+    vad_opts.inter_op_num_threads = 1
+    vad_opts.enable_cpu_mem_arena = False
+    # Avoid busy-wait spinning between 32 ms VAD frames while the mic is idle.
+    try:
+        vad_opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        vad_opts.add_session_config_entry("session.inter_op.allow_spinning", "0")
+    except Exception:
+        pass
+    vad_opts.log_severity_level = 3
+    vad_sess = ort.InferenceSession(args.vad, sess_options=vad_opts, providers=["CPUExecutionProvider"])
     vad_state = np.zeros((2, 1, 128), dtype=np.float32)
     vad_ctx = np.zeros(64, dtype=np.float32)  # Silero v5 needs 64-sample context + 512 new samples (576)
     sr_arr = np.array(16000, dtype=np.int64)
@@ -231,8 +255,8 @@ def main():
         else:
             import sherpa_onnx
             recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
-                model=args.model, tokens=args.tokens, num_threads=2,
-                use_itn=True, language="auto", debug=False,
+                model=args.model, tokens=args.tokens, num_threads=max(1, args.threads),
+                use_itn=True, language="auto", debug=False, provider="cpu",
             )
             emit({"event": "model_loaded", "load_ms": round((time.time() - t0) * 1000), "engine": "sensevoice"})
             for _ in range(3):  # warm-up with 0.3s of silence
@@ -378,7 +402,7 @@ def main():
             return
         emit({"event": "ready", "device": str(sd.query_devices(kind="input").get("name", ""))})
 
-    parent_pid = os.getppid()
+    parent_pid = args.parent_pid if args.parent_pid > 0 else os.getppid()
     parent_state = {"alive": True}
 
     def _on_parent_exit():

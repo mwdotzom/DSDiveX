@@ -35,6 +35,7 @@ internal static class Program
         ("sysinfo", true, "", "installed/running/windows snapshot"),
         ("quickstate", true, "", "lightweight front/running/windows snapshot"),
         ("status", true, "", "watcher sequence counters"),
+        ("sequence", true, "ordered helper steps in one request (focus/click/wait/capture)", ""),
         ("perms", true, "", "screen/mic/elevation status"),
         ("axtree", true, "", "foreground control tree via UI Automation"),
         ("axact", true, "Invoke/Toggle/SelectionItem/ExpandCollapse/LegacyIAccessible, ValuePattern.SetValue, SetFocus", ""),
@@ -44,7 +45,7 @@ internal static class Program
 
     private static Dictionary<string, object> CapabilitiesProbe()
     {
-        var caps = new List<string> { "capture", "input", "type", "key", "axtree", "axact", "windows", "apps", "quickstate", "perms" };
+        var caps = new List<string> { "capture", "input", "type", "key", "axtree", "axact", "windows", "apps", "quickstate", "perms", "sequence" };
         var tools = new List<object>();
         foreach (var t in ToolCatalog)
             tools.Add(new Dictionary<string, object> { ["name"] = t.name, ["available"] = t.available, ["inject"] = t.inject, ["observe"] = t.observe });
@@ -76,6 +77,96 @@ internal static class Program
         ["elevated"] = IsAdmin(), ["platform"] = "windows",
     };
 
+    private static readonly HashSet<string> SequenceStepCmds = new(StringComparer.Ordinal)
+    {
+        "click", "drag", "scroll", "type", "key", "win", "open_app", "dock", "info", "sysinfo",
+        "quickstate", "status", "perms", "capture", "axtree", "axact", "activate", "affinity", "sleep",
+    };
+
+    private static int SleepMs(JsonElement step)
+    {
+        double ms = 0;
+        if (step.TryGetProperty("ms", out _)) ms = J.Num(step, "ms", 0);
+        else if (step.TryGetProperty("sleep_ms", out _)) ms = J.Num(step, "sleep_ms", 0);
+        else if (step.TryGetProperty("duration_ms", out _)) ms = J.Num(step, "duration_ms", 0);
+        return (int)Math.Round(Math.Max(0, Math.Min(10000, ms)));
+    }
+
+    private static Dictionary<string, object> Sequence(JsonElement obj)
+    {
+        long tSeq = Environment.TickCount64;
+        bool continueOnError = J.Bool(obj, "continue_on_error", false);
+        if (!obj.TryGetProperty("steps", out var stepsEl) || stepsEl.ValueKind != JsonValueKind.Array)
+            return new Dictionary<string, object> { ["ok"] = false, ["error"] = "bad_request", ["message"] = "steps must be an array of 1..64 objects" };
+        int stepCount = stepsEl.GetArrayLength();
+        if (stepCount < 1 || stepCount > 64)
+            return new Dictionary<string, object> { ["ok"] = false, ["error"] = "bad_request", ["message"] = "steps must be an array of 1..64 objects", ["count"] = stepCount };
+
+        // Validate every step up front so a bad step never leaves partial side effects behind.
+        int i = 0;
+        foreach (var step in stepsEl.EnumerateArray())
+        {
+            if (step.ValueKind != JsonValueKind.Object)
+                return new Dictionary<string, object> { ["ok"] = false, ["error"] = "bad_step", ["index"] = i, ["message"] = "step must be an object" };
+            string scmd = J.Str(step, "cmd", "");
+            if (!SequenceStepCmds.Contains(scmd))
+                return new Dictionary<string, object> { ["ok"] = false, ["error"] = "bad_step", ["index"] = i, ["cmd"] = scmd, ["message"] = "unsupported step cmd" };
+            i++;
+        }
+
+        var results = new List<object>();
+        int failed = 0;
+        int failedIndex = -1;
+        i = 0;
+        foreach (var step in stepsEl.EnumerateArray())
+        {
+            long tStep = Environment.TickCount64;
+            string scmd = J.Str(step, "cmd", "");
+            Dictionary<string, object> r;
+            if (scmd == "sleep")
+            {
+                int ms = SleepMs(step);
+                if (ms > 0) Thread.Sleep(ms);
+                r = new Dictionary<string, object> { ["ok"] = true, ["slept_ms"] = ms };
+            }
+            else
+            {
+                try { r = Handle(step); }
+                catch (Exception ex) { r = new Dictionary<string, object> { ["ok"] = false, ["error"] = "internal", ["message"] = ex.Message }; }
+            }
+            r["step_ms"] = Environment.TickCount64 - tStep;
+            results.Add(r);
+            bool stepOk = r.TryGetValue("ok", out var okv) && okv is bool b && b;
+            if (!stepOk)
+            {
+                failed++;
+                if (!continueOnError)
+                {
+                    failedIndex = i;
+                    break;
+                }
+            }
+            i++;
+        }
+
+        var top = new Dictionary<string, object>
+        {
+            ["count"] = results.Count,
+            ["results"] = results,
+            ["total_ms"] = Environment.TickCount64 - tSeq,
+            ["continue_on_error"] = continueOnError,
+            ["failed"] = failed,
+        };
+        if (failed > 0 && !continueOnError)
+        {
+            top["ok"] = false;
+            top["error"] = "step_failed";
+            top["failed_index"] = failedIndex;
+        }
+        else top["ok"] = true;
+        return top;
+    }
+
     private static Dictionary<string, object> Handle(JsonElement obj)
     {
         string cmd = J.Str(obj, "cmd", "");
@@ -92,6 +183,7 @@ internal static class Program
             case "sysinfo": return Win.SysInfo();
             case "quickstate": return Win.QuickState();
             case "status": return Watcher.Status();
+            case "sequence": return Sequence(obj);
             case "perms": return PermStatus();
             case "request_perms": return PermStatus();
             case "trusted": return new Dictionary<string, object> { ["ok"] = true, ["trusted"] = true, ["screen_recording"] = true };

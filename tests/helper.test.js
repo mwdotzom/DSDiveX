@@ -46,7 +46,7 @@ test('helper capabilities and info expose implemented families on Windows', { sk
     const caps = await h.capabilities();
     assert.strictEqual(caps.ok, true);
     assert.strictEqual(caps.platform, 'windows');
-    for (const c of ['capture', 'input', 'type', 'key', 'windows', 'apps', 'quickstate', 'perms', 'axtree', 'axact']) {
+    for (const c of ['capture', 'input', 'type', 'key', 'windows', 'apps', 'quickstate', 'perms', 'axtree', 'axact', 'sequence']) {
       assert.ok(caps.capabilities.includes(c), 'missing capability ' + c);
     }
     for (const missing of ['search', 'panel', 'tile', 'arrange']) {
@@ -56,6 +56,7 @@ test('helper capabilities and info expose implemented families on Windows', { sk
     assert.strictEqual(tools.axtree, true);
     assert.strictEqual(tools.axact, true);
     assert.strictEqual(tools.capture, true);
+    assert.strictEqual(tools.sequence, true);
     const info = await h.info(process.pid, []);
     assert.strictEqual(info.ok, true);
     assert.strictEqual(info.platform, 'windows');
@@ -96,6 +97,73 @@ test('helper capture matches the preprocessing contract', { skip }, async () => 
     assert.ok(cap.mouse_px[0] >= 0 && cap.mouse_px[0] <= w && cap.mouse_px[1] >= 0 && cap.mouse_px[1] <= hgt);
     assert.ok(cap.app_snapshot && cap.app_snapshot.front && Array.isArray(cap.app_snapshot.windows));
     assert.ok(typeof cap.capture_ms === 'number' && typeof cap.total_ms === 'number');
+  } finally { h.stop(); }
+});
+
+test('helper capture fast mode skips overlays/snapshot and keeps core fields', { skip }, async () => {
+  const h = makeHelper();
+  try {
+    const def = await h.capture();
+    const fast = await h.capture({ fast: true });
+    const noOverlay = await h.capture({ no_rulers: true });
+    const noSnap = await h.capture({ no_snapshot: true });
+    for (const cap of [def, fast, noOverlay, noSnap]) {
+      assert.strictEqual(cap.ok, true);
+      assert.ok(typeof cap.desktop_b64 === 'string' && cap.desktop_b64.length > 1000);
+      assert.deepStrictEqual(cap.desktop_dim, cap.canvas_dim);
+      assert.ok(Array.isArray(cap.full_px) && cap.full_px.length === 2);
+      assert.ok(Array.isArray(cap.mouse_px) && cap.mouse_px.length === 2);
+      assert.ok(typeof cap.capture_ms === 'number' && typeof cap.total_ms === 'number');
+      assert.strictEqual(cap.desktop_bytes, Buffer.from(cap.desktop_b64, 'base64').length);
+    }
+    assert.ok(def.app_snapshot && def.app_snapshot.front, 'default capture keeps app_snapshot');
+    assert.ok(noOverlay.app_snapshot && noOverlay.app_snapshot.front, 'no_rulers keeps app_snapshot');
+    assert.ok(!fast.app_snapshot, 'fast capture omits app_snapshot');
+    assert.ok(!noSnap.app_snapshot, 'no_snapshot omits app_snapshot');
+  } finally { h.stop(); }
+});
+
+test('helper sequence executes ordered steps with waits, timings and validation', { skip }, async () => {
+  const h = makeHelper();
+  try {
+    const ok = await h.sequence([
+      { cmd: 'win', action: 'list', wait: { max_ms: 400, stable_ms: 70, nochange_ms: 200 } },
+      { cmd: 'sleep', ms: 20 },
+      { cmd: 'status' },
+    ]);
+    assert.strictEqual(ok.ok, true);
+    assert.strictEqual(ok.count, 3);
+    assert.strictEqual(ok.results.length, 3);
+    assert.strictEqual(ok.results[0].ok, true);
+    assert.ok(ok.results[0].wait, 'per-step wait receipt missing');
+    for (const step of ok.results) assert.strictEqual(typeof step.step_ms, 'number');
+    assert.strictEqual(ok.results[1].slept_ms, 20);
+    assert.strictEqual(ok.results[2].ok, true);
+    assert.ok(typeof ok.total_ms === 'number' && ok.total_ms >= 20);
+
+    const nested = await h.sequence([{ cmd: 'sequence', steps: [] }]);
+    assert.strictEqual(nested.ok, false);
+
+    const unknown = await h.sequence([{ cmd: 'definitely_not_a_cmd' }]);
+    assert.strictEqual(unknown.ok, false);
+
+    const failed = await h.sequence([
+      { cmd: 'win', action: 'focus', app: 'definitely-not-open-xyz' },
+      { cmd: 'sleep', ms: 10 },
+    ]);
+    assert.strictEqual(failed.ok, false);
+    assert.strictEqual(failed.failed_index, 0);
+    assert.strictEqual(failed.results.length, 1);
+    assert.strictEqual(failed.results[0].ok, false);
+
+    const continued = await h.sequence([
+      { cmd: 'win', action: 'focus', app: 'definitely-not-open-xyz' },
+      { cmd: 'sleep', ms: 5 },
+    ], { continue_on_error: true });
+    assert.strictEqual(continued.ok, true);
+    assert.strictEqual(continued.results.length, 2);
+    assert.strictEqual(continued.results[0].ok, false);
+    assert.strictEqual(continued.results[1].ok, true);
   } finally { h.stop(); }
 });
 

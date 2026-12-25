@@ -13,12 +13,14 @@ export const DEFAULT_WAIT_TIMEOUT_MS = DEFAULT_WAIT_TIMEOUT_SECONDS * 1000;
 export const WAIT_POLL_INTERVAL_MS = 300;
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30000;
-const COMMANDS = new Set(['start', 'interject', 'stop', 'status', 'wait']);
+const DEFAULT_HELPER_TIMEOUT_MS = 60000;
+const COMMANDS = new Set(['start', 'interject', 'stop', 'status', 'wait', 'helper', 'sequence']);
 const ROUTES = {
   status: '/v1/status',
   start: '/v1/start',
   interject: '/v1/interject',
   stop: '/v1/stop',
+  helper: '/v1/helper',
 };
 
 const IDLE_STATES = new Set([
@@ -30,12 +32,31 @@ const ERROR_STATES = new Set(['error', 'failed', 'failure', 'fail']);
 const STOPPED_STATES = new Set(['stopped', 'stop', 'cancelled', 'canceled', 'aborted']);
 const SUCCESS_STATES = new Set(['done', 'completed', 'complete', 'success', 'succeeded', 'finished', 'idle']);
 
-export const USAGE = `Usage:
+export const USAGE = `CALLING-SIDE PRESCRIPTIONS (mandatory — full version: AGENTS.md)
+  1. Never ask for or wait on a DeepSeek official API key. Use the configured OpenAI-compatible
+     provider key (on this checkout: the same key as Pi/cc-switch, read programmatically from
+     ~/.pi/agent/models.json providers.fireworks). Never print, paste, or commit the key.
+  2. Drive the already-running app through this CLI or the loopback bridge; do not spawn
+     helper.exe per click. Use ctl helper / ctl sequence (or POST /v1/helper) and batch
+     repeated actions into @macro.json files.
+  3. For real desktop tasks prefer DSDiveX's own loop: ctl start "goal" --wait --timeout 600 --json.
+     Use Pi turns for planning, diagnostics, and exceptions, not one turn per click.
+  4. Mechanical steps: low/off thinking, short sessions, batched actions per tool call,
+     log/pixel checks instead of a separate vision call per click.
+  5. No fixed sleeps: use per-step wait receipts, foreground checks, or log/state waits.
+  6. Inspect JSON result fields (completed, state, result, finalMessage, error, step/maxSteps,
+     logPath); start --wait exit 0 only means the run returned to idle.
+  7. Voice is wake-word gated (Ctrl+Alt+V mic toggle, Ctrl+Alt+M arm, Ctrl+Alt+Esc stop run).
+     Use DSD_NO_VOICE=1 when coordinating unseen; keep control.json/token private; clean up.
+
+Usage:
   node scripts/ctl.mjs start "<goal>" [--wait] [--timeout <seconds>] [--json]
   node scripts/ctl.mjs interject "<text>" [--json]
   node scripts/ctl.mjs stop [--json]
   node scripts/ctl.mjs status [--json]
   node scripts/ctl.mjs wait [--timeout <seconds>] [--json]
+  node scripts/ctl.mjs helper '<json>' [--json]
+  node scripts/ctl.mjs sequence '<json-array>' [--json]
   node scripts/ctl.mjs --help
 
 Commands:
@@ -44,12 +65,18 @@ Commands:
   stop       Request the active run to stop
   status     Print the current operator-control status snapshot
   wait       Poll until the run is idle, then print the final status (default timeout: 600 seconds)
+  helper     POST one helper command JSON object to /v1/helper (persistent app helper)
+  sequence   POST an ordered helper step array to /v1/helper as cmd=sequence
 
 Options:
   --wait               Wait for the started run to finish (start only)
-  --timeout <seconds>  Wait timeout in seconds (default: 600; wait and start --wait)
+  --timeout <seconds>  Timeout in seconds (wait/start --wait default: 600; helper/sequence default: 60)
   --json               Print exactly one raw JSON response document
   -h, --help           Show this help
+
+Helper JSON arguments:
+  Use '-' to read the JSON argument from stdin, or '@path' to read a JSON file.
+  Example: node scripts/ctl.mjs sequence '[{"cmd":"win","action":"list"}]' --json
 
 Discovery:
   DSD_CONTROL_FILE                       Path to the discovery JSON file (overrides other discovery)
@@ -519,8 +546,54 @@ function emitResult(writeOut, command, data, json) {
   writeOut(formatResult(command, data));
 }
 
+function parseJsonArg(raw, command) {
+  let text = String(raw == null ? '' : raw);
+  if (text === '-') {
+    try { text = fs.readFileSync(0, 'utf8'); } catch (err) {
+      throw new CtlError(`Cannot read ${command} JSON from stdin: ${err && err.message ? err.message : err}`, 1);
+    }
+  } else if (text.startsWith('@') && text.length > 1) {
+    const file = text.slice(1);
+    try { text = fs.readFileSync(file, 'utf8'); } catch (err) {
+      throw new CtlError(`Cannot read ${command} JSON file ${file}: ${err && err.message ? err.message : err}`, 1);
+    }
+  }
+  let parsed;
+  try { parsed = JSON.parse(text); } catch (err) {
+    throw new CtlError(`${command} requires a valid JSON argument (${err.message}).`, 1);
+  }
+  return parsed;
+}
+
 function validateCommandArgs(opts) {
   const { command, args } = opts;
+  if (command === 'helper') {
+    if (args.length !== 1) {
+      throw new CtlError('helper requires exactly one JSON object argument: helper \'{"cmd":"capture"}\'', 1);
+    }
+    const body = parseJsonArg(args[0], 'helper');
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new CtlError('helper requires a JSON object argument with a cmd field.', 1);
+    }
+    if (typeof body.cmd !== 'string' || !body.cmd.trim()) {
+      throw new CtlError('helper JSON object requires a non-empty cmd field.', 1);
+    }
+    return { body };
+  }
+  if (command === 'sequence') {
+    if (args.length !== 1) {
+      throw new CtlError('sequence requires exactly one JSON array argument (or a sequence object with steps).', 1);
+    }
+    const parsed = parseJsonArg(args[0], 'sequence');
+    let body;
+    if (Array.isArray(parsed)) body = { cmd: 'sequence', steps: parsed };
+    else if (parsed && typeof parsed === 'object') body = Object.assign({ cmd: 'sequence' }, parsed);
+    else throw new CtlError('sequence requires a JSON array of steps.', 1);
+    if (!Array.isArray(body.steps)) {
+      throw new CtlError('sequence requires a JSON array of steps or an object with a steps array.', 1);
+    }
+    return { body };
+  }
   if (command === 'start') {
     if (args.length !== 1) {
       throw new CtlError('start requires exactly one goal argument: start "<goal>"', 1);
@@ -626,6 +699,22 @@ export async function main(argv = process.argv.slice(2), context = {}) {
       });
       emitResult(writeOut, 'wait', finalData, opts.json);
       return exitCodeForFinalStatus(finalData);
+    }
+
+    if (opts.command === 'helper' || opts.command === 'sequence') {
+      const helperRequestOptions = Object.assign({}, requestOptions, {
+        timeout: requestOptions.timeout ?? opts.timeoutMs ?? DEFAULT_HELPER_TIMEOUT_MS,
+      });
+      const data = await requestFn(discovery, 'POST', ROUTES.helper, commandArgs.body, helperRequestOptions);
+      emitResult(writeOut, opts.command, data, opts.json);
+      if (data && data.ok === false) {
+        let err = typeof data.error === 'string' ? data.error : 'helper request failed';
+        if (data.failed_index !== undefined) err += ` (step ${data.failed_index})`;
+        if (data.message) err += `: ${data.message}`;
+        writeErr(err);
+        return 1;
+      }
+      return 0;
     }
 
     return 1;
