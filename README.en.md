@@ -171,7 +171,7 @@ Order inside `app.whenReady()`:
 2. **Pre-flight local model check**: 9 required files under `~/Documents/DSDiveXMODLE/models/` (`Qwen3-ASR-0.6B-bf16/*` + `silero_vad.onnx`). If missing, the local voice worker is **not started** and the error is broadcast to the UI.
 3. **Start the Swift helper** (`NativeHelper.start()`, newline-delimited JSON over stdio) and subscribe to async events (`double_esc`).
 4. **Create the `Agent`** and wire `status / log / step / plan / annotate / hud / interjection` events to windows and overlays.
-5. **Create and show the rainbow glow border** (entrance animation + startup chime on launch; stays visible for the entire session).
+5. **Create the rainbow glow manager**: no window at startup or while idle; the border is created and shown only while the Agent is active (planning / running / resetting), then destroyed after fade-out when the run ends (the startup chime is macOS-only).
 6. **Create the top indicator** (180px wide, click-through, auto-height by content), **menu-bar tray**, and restore the Dock icon.
 7. **Permissions onboarding**: on first launch, request all permissions (Screen Recording / Accessibility / Input Monitoring / Microphone); show the guided window if any are missing.
 8. **Start voice**: request microphone access first; pass the remaining duration of the startup chime as `--mute-ms` so the chime **does not self-trigger the VAD**.
@@ -330,7 +330,7 @@ Worker emits `final` → `VoiceService.onFinal` → `agent.submitUserInput()`:
 ## 9. UI Layer
 
 - **Top indicator** (`src/indicator.html`): 180px wide, fully click-through via `setIgnoreMouseEvents(true)`, `alwaysOnTop('screen-saver')`, visible across Spaces; shows status, step count, voice state, and transcript; auto-height from content (180–700px).
-- **Rainbow glow border** (`src/rainbow-glow.html`): full-screen transparent, click-through, non-focusable; 250ms debounce on display events with a "display set + bounds" signature (no rebuild if unchanged, avoiding flicker); restores state silently without replaying the entrance animation on rebuild.
+- **Rainbow glow border** (`src/rainbow-glow.html`): full-screen transparent, click-through, non-focusable; shown only during an active run and destroyed after fade-out when idle (no permanently animated overlay, so games keep their frame rate); 250ms debounce on display events with a "display set + bounds" signature (no rebuild if unchanged, avoiding flicker); restores state silently without replaying the entrance animation on rebuild.
 - **Annotation / HUD overlay** (`src/annotation.html`): full-screen transparent click-through, excluded from helper captures.
 - **Settings** (`src/settings.html`): model & endpoint, ASR & hotwords (with live preview), task instruction, runtime parameters, advanced (screenshot delay), request stats, permissions, logs, about. **No "Start / Stop" button** — runs are triggered by voice; stopping is double-tap `Esc`.
 - **Permissions onboarding** (`src/permissions.html`): Screen Recording / Accessibility / Input Monitoring / Microphone.

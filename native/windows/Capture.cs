@@ -51,19 +51,36 @@ internal sealed class ScreenCapturer
     private byte[] _buffer;
     private int _w, _h;
     private readonly AutoResetEvent _frameEvent = new(false);
+    private readonly object _grabLock = new();
+    private volatile bool _wantFrame;
     private volatile bool _started;
+    private bool _baseReady;
+    private System.Threading.Timer _idleTimer;
+    private long _lastGrabTicks;
+    private const int IdleStopMs = 10000;
     private readonly object _initLock = new();
     public bool IsStarted => _started;
 
     public static ScreenCapturer Instance { get; } = new();
 
-    private unsafe void EnsureInit()
+    private void EnsureInit()
     {
         if (_started) return;
         lock (_initLock)
         {
             if (_started) return;
             try { Native.RoInitialize(1); } catch { }
+            EnsureBaseLocked();
+            EnsureSessionLocked();
+        }
+    }
+
+    // Device, staging texture and capture item stay allocated for the helper lifetime;
+    // only the frame pool / capture session are started on demand and stopped when idle.
+    private unsafe void EnsureBaseLocked()
+    {
+        if (_baseReady) return;
+        {
             var hmon = Native.MonitorFromPoint(new Native.POINT { x = 0, y = 0 }, 1 /*MONITOR_DEFAULTTOPRIMARY*/);
             var mi = new Native.MONITORINFO { cbSize = Marshal.SizeOf<Native.MONITORINFO>() };
             Native.GetMonitorInfo(hmon, ref mi);
@@ -111,25 +128,71 @@ internal sealed class ScreenCapturer
             };
             _staging = _device.CreateTexture2D(desc);
             _buffer = new byte[_w * _h * 4];
-            _pool = Direct3D11CaptureFramePool.CreateFreeThreaded(_winrtDevice, DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, new Windows.Graphics.SizeInt32 { Width = _w, Height = _h });
-            _pool.FrameArrived += (pool, _) =>
+            _baseReady = true;
+        }
+    }
+
+    private void EnsureSessionLocked()
+    {
+        if (_started) return;
+        var pool = Direct3D11CaptureFramePool.CreateFreeThreaded(_winrtDevice, DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, new Windows.Graphics.SizeInt32 { Width = _w, Height = _h });
+        pool.FrameArrived += (p, _) =>
+        {
+            try
             {
-                try
+                // Idle helpers must stay at ~0 CPU: drop every frame unless a Grab is waiting.
+                // Copying the full 2560x1440 surface on every frame burned ~1 core continuously
+                // after the first capture, even while the app sat idle.
+                if (!_wantFrame)
                 {
-                    using var frame = pool.TryGetNextFrame();
-                    if (frame == null) return;
-                    lock (_lock)
-                    {
-                        CopySurfaceToBuffer(frame.Surface);
-                        _frameEvent.Set();
-                    }
+                    using var dropped = p.TryGetNextFrame();
+                    return;
                 }
-                catch { /* transient frame error; next frame retries */ }
-            };
-            _session = _pool.CreateCaptureSession(_item);
-            try { _session.IsCursorCaptureEnabled = true; } catch { }
-            _session.StartCapture();
-            _started = true;
+                using var frame = p.TryGetNextFrame();
+                if (frame == null) return;
+                lock (_lock)
+                {
+                    CopySurfaceToBuffer(frame.Surface);
+                    _wantFrame = false;
+                    _frameEvent.Set();
+                }
+            }
+            catch { /* transient frame error; next frame retries */ }
+        };
+        var session = pool.CreateCaptureSession(_item);
+        try { session.IsCursorCaptureEnabled = true; } catch { }
+        session.StartCapture();
+        _pool = pool;
+        _session = session;
+        _started = true;
+    }
+
+    private void StopSessionLocked()
+    {
+        _started = false;
+        _wantFrame = false;
+        _frameEvent.Reset();
+        var session = _session; _session = null;
+        var pool = _pool; _pool = null;
+        try { session?.Dispose(); } catch { }
+        try { pool?.Dispose(); } catch { }
+    }
+
+    private void ScheduleIdleStop()
+    {
+        _lastGrabTicks = Environment.TickCount64;
+        var t = _idleTimer;
+        if (t == null) _idleTimer = new System.Threading.Timer(_ => CheckIdleStop(), null, IdleStopMs, Timeout.Infinite);
+        else t.Change(IdleStopMs, Timeout.Infinite);
+    }
+
+    private void CheckIdleStop()
+    {
+        lock (_initLock)
+        {
+            if (!_started) return;
+            if (Environment.TickCount64 - _lastGrabTicks < IdleStopMs - 100) return;
+            StopSessionLocked();
         }
     }
 
@@ -156,17 +219,23 @@ internal sealed class ScreenCapturer
     {
         var t0 = Environment.TickCount64;
         EnsureInit();
-        _frameEvent.Reset();
-        _frameEvent.WaitOne(350);
-        byte[] copy;
-        lock (_lock)
+        lock (_grabLock)
         {
-            copy = new byte[_buffer.Length];
-            Buffer.BlockCopy(_buffer, 0, copy, 0, _buffer.Length);
-            w = _w; h = _h;
+            ScheduleIdleStop();
+            _frameEvent.Reset();
+            _wantFrame = true;
+            if (!_frameEvent.WaitOne(350)) _wantFrame = false;
+            _wantFrame = false;
+            byte[] copy;
+            lock (_lock)
+            {
+                copy = new byte[_buffer.Length];
+                Buffer.BlockCopy(_buffer, 0, copy, 0, _buffer.Length);
+                w = _w; h = _h;
+            }
+            captureMs = Environment.TickCount64 - t0;
+            return copy;
         }
-        captureMs = Environment.TickCount64 - t0;
-        return copy;
     }
 
     public static Bitmap BgraToBitmap(byte[] buf, int w, int h)

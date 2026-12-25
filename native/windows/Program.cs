@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Text.Json;
 using System.Threading;
@@ -170,7 +170,7 @@ internal static class Program
     private static Dictionary<string, object> Handle(JsonElement obj)
     {
         string cmd = J.Str(obj, "cmd", "");
-        Dictionary<string, object> WithWait(Dictionary<string, object> r, (long f, long w, long _) baseSeqs, double t0)
+        Dictionary<string, object> WithWait(Dictionary<string, object> r, Watcher.WatchBase baseSeqs, double t0)
         {
             if (obj.TryGetProperty("wait", out var wspec) && wspec.ValueKind == JsonValueKind.Object)
                 return Watcher.WithWait(r, wspec, baseSeqs, t0);
@@ -190,33 +190,33 @@ internal static class Program
             case "capture": return ScreenCapturer.CaptureCommand(obj);
             case "type":
                 {
-                    var b = Watcher.BaseSeqs(); var t0 = Watcher.NowSec();
+                    var b = Watcher.BeginWait(obj); var t0 = Watcher.NowSec();
                     string text = J.Str(obj, "text", "");
                     var r = Input.TypeText(text);
                     return WithWait(r, b, t0);
                 }
             case "key":
                 {
-                    var b = Watcher.BaseSeqs(); var t0 = Watcher.NowSec();
+                    var b = Watcher.BeginWait(obj); var t0 = Watcher.NowSec();
                     var r = Input.Key(J.Str(obj, "key", "enter"));
                     if (J.Num(obj, "enter", 0) != 0) { }
                     return WithWait(r, b, t0);
                 }
             case "click":
                 {
-                    var b = Watcher.BaseSeqs(); var t0 = Watcher.NowSec();
+                    var b = Watcher.BeginWait(obj); var t0 = Watcher.NowSec();
                     var r = Input.Click(J.Int(obj, "x", 0), J.Int(obj, "y", 0), J.Int(obj, "button", 1), J.Int(obj, "clicks", 1));
                     return WithWait(r, b, t0);
                 }
             case "drag":
                 {
-                    var b = Watcher.BaseSeqs(); var t0 = Watcher.NowSec();
+                    var b = Watcher.BeginWait(obj); var t0 = Watcher.NowSec();
                     var r = Input.Drag(J.Int(obj, "x1", 0), J.Int(obj, "y1", 0), J.Int(obj, "x2", 0), J.Int(obj, "y2", 0), J.Int(obj, "steps", 5), J.Int(obj, "ms", 40));
                     return WithWait(r, b, t0);
                 }
             case "scroll":
                 {
-                    var b = Watcher.BaseSeqs(); var t0 = Watcher.NowSec();
+                    var b = Watcher.BeginWait(obj); var t0 = Watcher.NowSec();
                     var r = Input.Scroll(J.Int(obj, "x", 0), J.Int(obj, "y", 0), J.Str(obj, "dir", "down"), J.Int(obj, "count", 1));
                     return WithWait(r, b, t0);
                 }
@@ -224,7 +224,7 @@ internal static class Program
             case "dock": return Apps.Dock(obj);
             case "win":
                 {
-                    var b = Watcher.BaseSeqs(); var t0 = Watcher.NowSec();
+                    var b = Watcher.BeginWait(obj); var t0 = Watcher.NowSec();
                     var r = Win.DoWin(obj);
                     return WithWait(r, b, t0);
                 }
@@ -250,7 +250,7 @@ internal static class Program
             case "axtree": return Ax.Tree(obj);
             case "axact":
                 {
-                    var b = Watcher.BaseSeqs(); var t0 = Watcher.NowSec();
+                    var b = Watcher.BeginWait(obj); var t0 = Watcher.NowSec();
                     var r = Ax.Act(obj);
                     return WithWait(r, b, t0);
                 }

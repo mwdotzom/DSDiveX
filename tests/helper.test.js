@@ -40,6 +40,20 @@ test('helper protocol: interleaved requests all resolve with matching ids', { sk
   } finally { h.stop(); }
 });
 
+test('helper watcher frame sampling is lazy and only runs for wait receipts', { skip }, async () => {
+  const h = makeHelper();
+  try {
+    const before = await h.watchStatus();
+    assert.strictEqual(before.ok, true);
+    assert.strictEqual(before.frame_ready, false, 'idle helper must not poll screen frames at startup');
+    const r = await h.win({ action: 'list', wait: { max_ms: 400, stable_ms: 70, nochange_ms: 120 } });
+    assert.strictEqual(r.ok, true);
+    assert.ok(r.wait, 'wait receipt missing');
+    const after = await h.watchStatus();
+    assert.strictEqual(after.frame_ready, true, 'wait receipt should sample the screen on demand');
+  } finally { h.stop(); }
+});
+
 test('helper capabilities and info expose implemented families on Windows', { skip }, async () => {
   const h = makeHelper();
   try {

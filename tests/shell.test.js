@@ -201,3 +201,33 @@ test('SOP and operator docs cover Phase 2 triggers and harness commands', () => 
   assert.ok(sop.includes('axtree'));
   assert.ok(fs.existsSync(path.join(ROOT, 'docs/operator-control.md')));
 });
+
+test('glow overlay is lazy, only shown during active runs, and destroyed when hidden', async () => {
+  const main = read('main.js');
+  assert.ok(!main.includes('glow.create();'), 'main must not create the glow window at startup');
+  assert.ok(main.includes('const syncGlowForStatus'), 'main must gate glow visibility by agent status');
+  assert.ok(main.includes("state === 'planning' || state === 'running' || state === 'resetting'"));
+  const Module = require('module');
+  const origLoad = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (request === 'electron') return { BrowserWindow: function () {}, screen: { on() {}, getAllDisplays() { return []; } } };
+    return origLoad.call(this, request, parent, isMain);
+  };
+  try {
+    const modPath = require.resolve('../lib/glowWindow');
+    delete require.cache[modPath];
+    const { GlowWindow } = require('../lib/glowWindow');
+    const g = new GlowWindow({ platform: 'win32' });
+    let destroyed = false;
+    g.visible = true;
+    g.recs = [{ win: { isDestroyed: () => false, destroy: () => { destroyed = true; } }, displayId: 1, ready: false }];
+    g.hide();
+    await new Promise((r) => setTimeout(r, 520));
+    assert.strictEqual(g.visible, false);
+    assert.strictEqual(destroyed, true, 'hidden glow window must be destroyed to release GPU animation');
+    assert.strictEqual(g.recs.length, 0);
+    delete require.cache[modPath];
+  } finally {
+    Module._load = origLoad;
+  }
+});

@@ -813,12 +813,17 @@ app.whenReady().then(async () => {
 
   annotation = new AnnotationWindow({ log: (m) => console.log('[annotation]', m) });
 
-  // 全屏彩虹光边：启动即显示并播放进入动画+音效，整个运行期间一直显示，退出才消失
+  // 全屏彩虹光边：只在 Agent 运行期间显示；空闲时不建窗口，避免常驻透明动画拖慢游戏帧率。
   glow = new GlowWindow({ log: (m) => console.log('[glow]', m), onWindowsChanged: ensureDock });
-  glow.create();
-  glow.show();
+  const syncGlowForStatus = (s) => {
+    if (!glow) return;
+    const state = String((s && s.state) || '').toLowerCase();
+    const active = state === 'planning' || state === 'running' || state === 'resetting';
+    if (active) { try { glow.show(); } catch (_) {} }
+    else { try { glow.hide(); } catch (_) {} }
+  };
 
-  agent.on('status', (s) => broadcast('status', s));
+  agent.on('status', (s) => { broadcast('status', s); syncGlowForStatus(s); });
   operator.on('status', () => broadcast('operator-status', operatorStatus()));
   agent.on('log', (l) => broadcast('log', l));
   agent.on('interjection', (i) => broadcast('interjection', i));

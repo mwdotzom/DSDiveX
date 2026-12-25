@@ -167,7 +167,7 @@
 2. **启动前检测本地模型**：检查 `~/Documents/DSDiveXMODLE/models/` 下 9 个必需文件（`Qwen3-ASR-0.6B-bf16/*` + `silero_vad.onnx`）。缺失则**不启动本地语音 worker**，并把错误广播到 UI。
 3. **拉起 Swift helper**（`NativeHelper.start()`，stdio JSON 行协议），订阅异步事件（`double_esc`）。
 4. 创建 `Agent`，把 `status / log / step / plan / annotate / hud / interjection` 事件接到窗口与浮层。
-5. **彩虹光边**建窗并显示（启动即播放入场动画 + 提示音，整个运行期常驻）。
+5. **彩虹光边管理器**：启动/空闲时不建窗；只有 Agent 进入运行态（planning / running / resetting）才创建并显示，运行结束淡出后销毁窗口（启动音仅 macOS 播放）。
 6. 建**顶部指示窗**（180px 宽、点击穿透、可按内容自适应高度）、**托盘**、恢复 Dock 图标。
 7. **权限引导**：首次启动请求全部权限（屏幕录制 / 辅助功能 / 输入监控 / 麦克风），任一缺失就弹出引导窗。
 8. **启动语音**：先请求麦克风；把光边启动音的剩余时长作为 `--mute-ms` 传给 worker，**避免启动音被 VAD 自我触发**。
@@ -324,7 +324,7 @@ worker 发 `final` → `VoiceService.onFinal` → `agent.submitUserInput()`：
 ## 9. UI 层
 
 - **顶部指示窗**（`src/indicator.html`）：180px 宽、`setIgnoreMouseEvents(true)` 完全点击穿透、`alwaysOnTop('screen-saver')`、跨空间可见；显示状态、步数、语音状态与识别文本，可按内容自适应高度（180–700）。
-- **彩虹光边**（`src/rainbow-glow.html`）：全屏透明、点击穿透、不抢焦点；屏幕事件防抖 250ms 且按「屏幕集合+bounds 签名」判断，签名不变不重建（避免闪烁）；重建时保留状态不重播入场动画。
+- **彩虹光边**（`src/rainbow-glow.html`）：全屏透明、点击穿透、不抢焦点；只在 Agent 运行期间显示，空闲/运行结束后淡出并销毁窗口（不常驻动画，避免拖慢游戏帧率）；屏幕事件防抖 250ms 且按「屏幕集合+bounds 签名」判断，签名不变不重建（避免闪烁）；重建时保留状态不重播入场动画。
 - **标注/HUD 浮层**（`src/annotation.html`）：全屏透明点击穿透，被 helper 排除在截图之外。
 - **设置页**（`src/settings.html`）：模型与端点、ASR 与热词（含预览）、任务指令、运行参数、高级（截图延迟）、请求调用情况、权限、日志、关于。**没有「开始/终止」按钮**——运行由语音触发，停止靠双击 Esc。
 - **权限引导**（`src/permissions.html`）：屏幕录制 / 辅助功能 / 输入监控 / 麦克风。
