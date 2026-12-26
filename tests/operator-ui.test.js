@@ -132,7 +132,7 @@ test('operator.html exposes all required controls with labels, ARIA and dark the
   for (const id of requiredIds) {
     assert.ok(tagForId(HTML, id), 'operator.html should define #' + id);
   }
-  for (const id of ['goal', 'startBtn', 'interject', 'interjectBtn', 'stopBtn', 'hideBtn']) {
+  for (const id of ['goal', 'startBtn', 'interject', 'interjectBtn', 'stopBtn', 'hideBtn', 'settingsBtn', 'indicatorBtn']) {
     const tag = tagForId(HTML, id);
     assert.ok(tag.includes('aria-label="'), '#' + id + ' should have an aria-label');
     assert.ok(tag.includes('title="'), '#' + id + ' should have a title');
@@ -159,6 +159,16 @@ test('operator.html shows a microphone badge driven by operator status and voice
   assert.ok(script.includes("if (raw.voice) applyVoice(raw.voice)"));
   assert.ok(script.includes("typeof window.dsapi.onVoice === 'function'"));
   assert.ok(script.includes('麦克风 开') && script.includes('麦克风 关') && script.includes('已武装'));
+});
+
+test('operator.html wires settings open and top-indicator visibility toggles', () => {
+  const script = inlineScripts(HTML).join('\n');
+  assert.ok(tagForId(HTML, 'settingsBtn').includes('aria-label="打开设置"'));
+  assert.ok(tagForId(HTML, 'indicatorBtn').includes('aria-label="显示或隐藏顶部指示窗"'));
+  assert.ok(script.includes("window.dsapi.openSettings"));
+  assert.ok(script.includes("window.dsapi.toggleIndicator"));
+  assert.ok(script.includes("window.dsapi.onIndicatorVisible"));
+  assert.ok(script.includes('function applyIndicatorVisible'));
 });
 
 test('operator.html uses window.dsapi.operator with window.dsd.operator fallback and preview stub', () => {

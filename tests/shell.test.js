@@ -172,8 +172,16 @@ test('Phase 2 operator control wiring is present in main, preload, settings and 
   assert.ok(main.includes('voiceEnabledNow(cfg)'), 'main must pass cfg to voiceEnabledNow');
   assert.ok(!/voiceEnabledNow\(\s*\)/.test(main), 'main must not call voiceEnabledNow without cfg');
 
+  assert.ok(main.includes("ipcMain.handle('settings:open'"));
+  assert.ok(main.includes("ipcMain.handle('indicator:toggle'"));
+  assert.ok(main.includes("tray.on('right-click'") && main.includes('popUpContextMenu'), 'tray right-click should open a context menu explicitly');
+  assert.ok(main.includes('隐藏顶部指示窗') && main.includes('显示顶部指示窗'), 'tray menu should let the user hide/show the top indicator');
+  assert.ok(main.includes('show: false') && main.includes('ready-to-show'), 'settings window should reveal after first paint');
+  assert.ok(main.includes('render-process-gone') && main.includes('unresponsive'), 'settings window should recover from renderer failures');
+  assert.ok(read('src/operator.html').includes('id="settingsBtn"') && read('src/operator.html').includes('id="indicatorBtn"'));
+
   const preload = read('preload.js');
-  for (const api of ['status:', 'start:', 'interject:', 'stop:', 'hide:', 'toggle:', 'onStatus:']) {
+  for (const api of ['status:', 'start:', 'interject:', 'stop:', 'hide:', 'toggle:', 'onStatus:', 'openSettings:', 'toggleIndicator:', 'onIndicatorVisible:']) {
     assert.ok(preload.includes(api), 'preload operator API missing ' + api);
   }
 

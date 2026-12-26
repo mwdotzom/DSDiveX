@@ -36,6 +36,7 @@
   .mic-badge.on { color: #86efac; border-color: #22c55e; background: #0c2420; }
   .mic-badge.warn { color: #fbbf24; border-color: #a16207; background: #2a2110; }
   .mic-badge.err { color: #fca5a5; border-color: #7f1d1d; background: #2a1115; }
+  .tool-btn { padding: 5px 8px; font-size: 11.5px; }
   #state { font-weight: 800; white-space: nowrap; flex: none; }
   #step { color: #38bdf8; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; flex: none; }
   #msg { color: #9fb4d4; flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -94,6 +95,8 @@
     <span id="msg">输入目标后按 Enter 开始</span>
   </div>
   <span id="micBadge" class="mic-badge" role="status" aria-label="麦克风状态" title="麦克风状态（Ctrl+Alt+V 切换监听）">麦克风 —</span>
+  <button id="indicatorBtn" type="button" class="ghost tool-btn" aria-label="显示或隐藏顶部指示窗" title="显示/隐藏顶部指示窗">指示</button>
+  <button id="settingsBtn" type="button" class="ghost tool-btn" aria-label="打开设置" title="打开设置窗口">设置</button>
   <button id="hideBtn" type="button" class="ghost" aria-label="隐藏操作栏" title="隐藏操作栏 (Esc)">×</button>
 </div>
 
@@ -514,6 +517,32 @@
   $('interjectBtn').addEventListener('click', () => handleInterject($('interject').value, $('interject')));
   $('stopBtn').addEventListener('click', () => handleStop());
   $('hideBtn').addEventListener('click', () => hideBar());
+  $('settingsBtn').addEventListener('click', () => {
+    try { if (window.dsapi && typeof window.dsapi.openSettings === 'function') window.dsapi.openSettings(); } catch (_) {}
+  });
+  $('indicatorBtn').addEventListener('click', async () => {
+    try {
+      if (!window.dsapi || typeof window.dsapi.toggleIndicator !== 'function') return;
+      const r = await window.dsapi.toggleIndicator();
+      if (r && typeof r.visible === 'boolean') applyIndicatorVisible(r.visible);
+    } catch (_) {}
+  });
+  function applyIndicatorVisible(visible) {
+    const btn = $('indicatorBtn');
+    if (!btn) return;
+    btn.textContent = visible ? '指示 开' : '指示 关';
+    btn.title = visible ? '隐藏顶部指示窗' : '显示顶部指示窗';
+    btn.className = 'ghost tool-btn' + (visible ? ' on' : '');
+  }
+  try {
+    if (window.dsapi && typeof window.dsapi.getIndicatorVisible === 'function') {
+      window.dsapi.getIndicatorVisible().then((r) => { if (r && typeof r.visible === 'boolean') applyIndicatorVisible(r.visible); }).catch(() => {});
+    }
+    if (window.dsapi && typeof window.dsapi.onIndicatorVisible === 'function') {
+      const offIndicator = window.dsapi.onIndicatorVisible((visible) => applyIndicatorVisible(visible));
+      window.addEventListener('pagehide', () => { if (typeof offIndicator === 'function') offIndicator(); });
+    }
+  } catch (_) {}
 
   window.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;

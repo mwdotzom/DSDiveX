@@ -56,6 +56,9 @@ test('runVision posts one provider request and streams compact JSON text', async
     assert.strictEqual(r.model, 'test-model');
     assert.strictEqual(r.image_mime, 'image/jpeg');
     assert.strictEqual(r.image_bytes, 10);
+    assert.strictEqual(r.source_bytes, 10);
+    assert.strictEqual(r.resized, false);
+    assert.strictEqual(r.max_width, 1024);
     assert.strictEqual(r.usage.prompt_tokens, 10);
     assert.strictEqual(r.finish_reason, 'stop');
     assert.ok(Number.isFinite(r.latency_ms));
@@ -84,6 +87,10 @@ test('runVision validates request and config before any network call', async () 
   try {
     assert.deepStrictEqual(normalizeRequest({ prompt: 'x' }), { ok: false, code: 'bad_request', error: 'missing_image_path' });
     assert.deepStrictEqual(normalizeRequest({ path: file }), { ok: false, code: 'bad_request', error: 'missing_prompt' });
+    assert.strictEqual(normalizeRequest({ path: file, prompt: 'x' }).maxWidth, 1024);
+    assert.strictEqual(normalizeRequest({ path: file, prompt: 'x', preserve: true }).maxWidth, 0);
+    assert.strictEqual(normalizeRequest({ path: file, prompt: 'x', max_width: 800 }).maxWidth, 800);
+    assert.strictEqual(normalizeRequest({ path: file, prompt: 'x', max_width: 0 }).maxWidth, 0);
     const noKey = await runVision({ baseUrl: 'http://127.0.0.1:1/v1', apiKey: '' }, { path: file, prompt: 'x' });
     assert.strictEqual(noKey.ok, false);
     assert.strictEqual(noKey.code, 'missing_api_key');
@@ -94,6 +101,43 @@ test('runVision validates request and config before any network call', async () 
     assert.strictEqual(empty.ok, false);
     assert.strictEqual(empty.code, 'not_found');
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('runVision downscales by default and honors max_width/preserve opt-outs', async () => {
+  const { dir, file } = makeTempImage();
+  const mock = await startMockProvider((req, res) => sendSse(res));
+  const calls = [];
+  const resizeImage = async (buf, mime, maxWidth) => {
+    calls.push({ bytes: buf.length, mime, maxWidth });
+    return { buffer: Buffer.from([1, 2, 3, 4, 5]), mime: 'image/jpeg', width: maxWidth, height: 576, sourceWidth: 1920, sourceHeight: 1080, resized: true };
+  };
+  try {
+    const cfg = { baseUrl: mock.baseUrl, apiKey: 'k', model: 'm' };
+    const r = await runVision(cfg, { path: file, prompt: 'read' }, { resizeImage });
+    assert.strictEqual(r.ok, true);
+    assert.strictEqual(r.resized, true);
+    assert.strictEqual(r.image_bytes, 5);
+    assert.strictEqual(r.source_bytes, 10);
+    assert.deepStrictEqual(r.source_dim, [1920, 1080]);
+    assert.deepStrictEqual(r.image_dim, [1024, 576]);
+    assert.deepStrictEqual(calls[0], { bytes: 10, mime: 'image/jpeg', maxWidth: 1024 });
+    const sentUrl = mock.seen[0].body.messages[0].content[1].image_url.url;
+    assert.strictEqual(sentUrl, 'data:image/jpeg;base64,' + Buffer.from([1, 2, 3, 4, 5]).toString('base64'));
+
+    const preserved = await runVision(cfg, { path: file, prompt: 'read', preserve: true }, { resizeImage });
+    assert.strictEqual(preserved.ok, true);
+    assert.strictEqual(preserved.resized, false);
+    assert.strictEqual(preserved.image_bytes, 10);
+    assert.strictEqual(calls.length, 1);
+
+    const custom = await runVision(cfg, { path: file, prompt: 'read', max_width: 640 }, { resizeImage });
+    assert.strictEqual(custom.ok, true);
+    assert.strictEqual(calls[1].maxWidth, 640);
+    assert.deepStrictEqual(custom.image_dim, [640, 576]);
+  } finally {
+    await new Promise((resolve) => mock.server.close(resolve));
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

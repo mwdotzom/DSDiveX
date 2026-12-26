@@ -22,6 +22,9 @@ contextBridge.exposeInMainWorld('dsapi', {
   stopRun: () => ipcRenderer.invoke('run:stop'),
   interject: (text) => ipcRenderer.invoke('interject', text),
   getOperatorStatus: () => ipcRenderer.invoke('operator:status'),
+  openSettings: () => ipcRenderer.invoke('settings:open'),
+  getIndicatorVisible: () => ipcRenderer.invoke('indicator:get'),
+  toggleIndicator: () => ipcRenderer.invoke('indicator:toggle'),
   getPermissions: () => ipcRenderer.invoke('perm:get'),
   openPermission: (which) => ipcRenderer.invoke('perm:open', which),
   getAllPermissions: () => ipcRenderer.invoke('perm:getAll'),
@@ -34,4 +37,5 @@ contextBridge.exposeInMainWorld('dsapi', {
   onPlan: (cb) => { const fn = (_e, d) => cb(d); ipcRenderer.on('plan', fn); return () => ipcRenderer.removeListener('plan', fn); },
   onVoice: (cb) => { const fn = (_e, v) => cb(v); ipcRenderer.on('voice', fn); return () => ipcRenderer.removeListener('voice', fn); },
   onConfig: (cb) => { const fn = (_e, c) => cb(c); ipcRenderer.on('config', fn); return () => ipcRenderer.removeListener('config', fn); },
+  onIndicatorVisible: (cb) => { const fn = (_e, v) => cb(v); ipcRenderer.on('indicator-visible', fn); return () => ipcRenderer.removeListener('indicator-visible', fn); },
 });

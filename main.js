@@ -23,6 +23,22 @@ const gotSingleInstanceLock = app.requestSingleInstanceLock();
 
 const IND = 180;
 
+function resizeVisionImage(buf, mime, maxWidth) {
+  try {
+    const img = nativeImage.createFromBuffer(buf);
+    if (img.isEmpty()) return null;
+    const size = img.getSize();
+    if (!size.width || !size.height || size.width <= maxWidth) return null;
+    const width = maxWidth;
+    const height = Math.max(1, Math.round(size.height * width / size.width));
+    const out = img.resize({ width, height, quality: 'good' }).toJPEG(85);
+    if (!out || !out.length) return null;
+    return { buffer: out, mime: 'image/jpeg', width, height, sourceWidth: size.width, sourceHeight: size.height, resized: true };
+  } catch (_) {
+    return null;
+  }
+}
+
 const DEFAULT_CFG = {
   apiKey: '',
   baseUrl: 'https://api.deepseek.com',
@@ -43,6 +59,7 @@ const DEFAULT_CFG = {
   hotkeyVoiceArm: 'CommandOrControl+Alt+M',
   voiceGate: 'wake',
   voiceWakeWords: '小D,DSD,迪艾斯迪',
+  indicatorVisible: true,
   controlPort: 0,
   // 语音识别：qwen3mlx=本地 Qwen3-ASR-0.6B（MLX，macOS 默认）；deepseek=云端 DeepSeek ASR（/v1/tools/asr）；sensevoice=本地 ONNX SenseVoice（Windows 检测到模型时默认）
   asrProvider: process.platform === 'win32' ? 'deepseek' : 'qwen3mlx',
@@ -91,6 +108,8 @@ let cfg = Object.assign({}, DEFAULT_CFG);
 let asrMigrationWarning = '';
 let helper, agent, glow, annotation, voice, tray, operator, controlBridge = null;
 let settingsWin = null, indicatorWin = null, permWin = null, operatorWin = null;
+let indicatorVisible = true;
+let trayMenu = null;
 let hotkeyWarnings = [];
 let isQuitting = false;
 let lastVoiceState = { state: 'starting', message: '语音加载中…' };
@@ -219,6 +238,7 @@ function saveCfg(patch) {
   const cp = Number(next.controlPort);
   next.controlPort = Number.isFinite(cp) && cp >= 0 && cp <= 65535 ? Math.round(cp) : 0;
   next.permsOnboarded = !!next.permsOnboarded;
+  next.indicatorVisible = next.indicatorVisible !== false;
   next.taskPrompt = String(next.taskPrompt == null ? '' : next.taskPrompt).slice(0, 500);
   next.asrProvider = normAsrProvider(next.asrProvider);
   next.asrProviderMigratedWin = !!next.asrProviderMigratedWin;
@@ -480,18 +500,61 @@ function registerGlobalHotkeys() {
 
 function openSettingsWindow() {
   if (settingsWin && !settingsWin.isDestroyed()) {
-    try { settingsWin.show(); settingsWin.focus(); } catch (_) {}
-    return;
+    let crashed = false;
+    try { crashed = !!(settingsWin.webContents && settingsWin.webContents.isCrashed && settingsWin.webContents.isCrashed()); } catch (_) {}
+    if (!crashed) { try { settingsWin.show(); settingsWin.focus(); } catch (_) {} return; }
+    try { settingsWin.destroy(); } catch (_) {}
+    settingsWin = null;
   }
-  settingsWin = new BrowserWindow({
+  const w = new BrowserWindow({
     width: 990, height: 860, minWidth: 780, minHeight: 600,
-    title: 'DSDiveX · 设置',
+    title: 'DSDiveX · 设置', show: false,
     backgroundColor: '#0a1020',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
   });
-  settingsWin.loadFile(path.join(__dirname, 'src', 'settings.html'));
-  settingsWin.on('closed', () => { settingsWin = null; });
+  settingsWin = w;
+  let revealed = false;
+  const reveal = () => {
+    if (revealed || settingsWin !== w || w.isDestroyed()) return;
+    revealed = true;
+    try { w.show(); w.focus(); } catch (_) {}
+  };
+  w.once('ready-to-show', reveal);
+  w.webContents.once('did-finish-load', reveal);
+  const revealTimer = setTimeout(reveal, 1500);
+  if (revealTimer && typeof revealTimer.unref === 'function') revealTimer.unref();
+  w.webContents.on('render-process-gone', (_e, details) => {
+    console.error('[settings] renderer gone', details && details.reason);
+    try { if (!w.isDestroyed()) w.destroy(); } catch (_) {}
+    if (settingsWin === w) settingsWin = null;
+  });
+  w.on('unresponsive', () => { console.error('[settings] renderer unresponsive, reloading'); try { w.webContents.reload(); } catch (_) {} });
+  w.loadFile(path.join(__dirname, 'src', 'settings.html'));
+  w.on('closed', () => { if (settingsWin === w) settingsWin = null; });
 }
+
+function applyIndicatorVisibility(visible) {
+  indicatorVisible = visible !== false;
+  if (indicatorWin && !indicatorWin.isDestroyed()) {
+    try {
+      if (indicatorVisible) indicatorWin.showInactive();
+      else indicatorWin.hide();
+    } catch (_) {}
+  }
+  refreshTray();
+  broadcast('indicator-visible', indicatorVisible);
+  return indicatorVisible;
+}
+
+function setIndicatorVisible(visible) {
+  const v = applyIndicatorVisibility(visible);
+  if (cfg.indicatorVisible !== v) {
+    try { saveCfg({ indicatorVisible: v }); } catch (_) {}
+  }
+  return v;
+}
+
+function toggleIndicatorWindow() { return setIndicatorVisible(!indicatorVisible); }
 
 function createIndicatorWindow() {
   const b = screen.getPrimaryDisplay().bounds;
@@ -499,7 +562,7 @@ function createIndicatorWindow() {
   const y = Math.round(b.y + 8);
   indicatorWin = new BrowserWindow({
     width: IND, height: IND, x, y,
-    title: 'DSDiveX 运行指示',
+    title: 'DSDiveX 运行指示', show: false,
     frame: false, transparent: true, resizable: false, movable: false,
     minimizable: false, maximizable: false, fullscreenable: false,
     alwaysOnTop: true, skipTaskbar: true, hasShadow: false, focusable: false, acceptFirstMouse: false,
@@ -510,6 +573,7 @@ function createIndicatorWindow() {
   if (process.platform === 'win32') { try { indicatorWin.setContentProtection(true); } catch (_) {} }
   try { indicatorWin.setAlwaysOnTop(true, 'screen-saver'); } catch (_) { try { indicatorWin.setAlwaysOnTop(true); } catch (_) {} }
   try { indicatorWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch (_) {}
+  indicatorWin.once('ready-to-show', () => { if (indicatorVisible) applyIndicatorVisibility(true); });
   indicatorWin.loadFile(path.join(__dirname, 'src', 'indicator.html'));
   indicatorWin.on('closed', () => { indicatorWin = null; });
 }
@@ -528,6 +592,7 @@ function buildTrayMenu() {
   const gateLabel = gate === 'open' ? '开放' : '唤醒词';
   return Menu.buildFromTemplate([
     { label: '打开操作栏…', click: () => showOperatorWindow() },
+    { label: indicatorVisible ? '隐藏顶部指示窗' : '显示顶部指示窗', click: () => toggleIndicatorWindow() },
     { label: '停止当前运行', click: () => { if (operator) operator.stop('tray'); else if (agent) agent.stop(); } },
     { type: 'separator' },
     { label: (voiceOn ? '麦克风：开' : '麦克风：关') + ' · 点击' + (voiceOn ? '关闭' : '开启') + '语音监听', click: () => toggleVoiceByHotkey() },
@@ -545,7 +610,7 @@ function refreshTray() {
   try {
     const voiceOn = !!(voice && voice.running);
     const gate = normalizeGate(cfg.voiceGate);
-    tray.setContextMenu(buildTrayMenu());
+    trayMenu = buildTrayMenu();
     tray.setToolTip('DSDiveX · 操作员就绪 · 麦克风' + (voiceOn ? '开' : '关') + ' · 门控：' + (gate === 'open' ? '开放' : '唤醒词'));
   } catch (_) {}
 }
@@ -566,6 +631,12 @@ function createTray() {
     tray.setToolTip(iconMissing ? 'DSDiveX（无图标文件）' : 'DSDiveX · 操作员就绪');
     refreshTray();
     try { tray.on('click', () => showOperatorWindow()); } catch (_) {}
+    try {
+      tray.on('right-click', () => {
+        try { tray.popUpContextMenu(trayMenu || buildTrayMenu()); }
+        catch (e) { console.error('tray menu failed', e); }
+      });
+    } catch (_) {}
   } catch (e) { console.error('tray create failed', e); }
 }
 
@@ -718,6 +789,9 @@ function setupIpc() {
     return { ok: true };
   });
   ipcMain.handle('operator:status', () => operatorStatus());
+  ipcMain.handle('settings:open', () => { openSettingsWindow(); return { ok: true }; });
+  ipcMain.handle('indicator:get', () => ({ ok: true, visible: !!indicatorVisible }));
+  ipcMain.handle('indicator:toggle', () => ({ ok: true, visible: toggleIndicatorWindow() }));
   ipcMain.handle('operator:start', async (_e, payload) => {
     if (!operator || !agent) return { ok: false, error: 'not ready' };
     agent.updateConfig(cfg);
@@ -772,6 +846,7 @@ function setupIpc() {
 app.whenReady().then(async () => {
   if (!gotSingleInstanceLock) return;
   loadCfg();
+  indicatorVisible = cfg.indicatorVisible !== false;
   // 软件启动前检测指定位置的独立模型包（userData/models）；语音关闭时不检查模型
   const providerStart = normAsrProvider(cfg.asrProvider);
   if (!voiceEnabledNow(cfg)) {
@@ -880,7 +955,7 @@ app.whenReady().then(async () => {
     controlBridge = createControlBridge({
       control: operator,
       helper,
-      vision: createVisionHandler({ getConfig: () => cfg }),
+      vision: createVisionHandler({ getConfig: () => cfg, resizeImage: resizeVisionImage }),
       discoveryPath,
       port: Number(cfg.controlPort) || 0,
       log: (m) => console.log('[control] ' + m),

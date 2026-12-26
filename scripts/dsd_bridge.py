@@ -141,12 +141,17 @@ class BridgeClient:
         return str(((r or {}).get("front") or {}).get("name") or "")
 
     def vision(self, image_path: str | os.PathLike, prompt: str, max_tokens: int | None = None,
-               model: str | None = None, timeout: float | None = None) -> dict:
+               model: str | None = None, timeout: float | None = None,
+               max_width: int | None = None, preserve: bool = False) -> dict:
         body = {"path": str(image_path), "prompt": str(prompt)}
         if max_tokens is not None:
             body["max_tokens"] = int(max_tokens)
         if model:
             body["model"] = str(model)
+        if max_width is not None:
+            body["max_width"] = int(max_width)
+        if preserve:
+            body["preserve"] = True
         return self._request("POST", "/v1/vision", body, timeout=timeout)
 
 
@@ -183,6 +188,8 @@ def main(argv=None) -> int:
     p_vision.add_argument("--prompt", required=True, help="vision prompt")
     p_vision.add_argument("--max-tokens", type=int, default=None)
     p_vision.add_argument("--model", default=None)
+    p_vision.add_argument("--max-width", type=int, default=None, help="downscale width before upload (0 sends original; server default 1024)")
+    p_vision.add_argument("--preserve", action="store_true", help="send the full-resolution image (disables server downscale)")
     args = parser.parse_args(argv)
     t0 = time.perf_counter()
     try:
@@ -195,7 +202,7 @@ def main(argv=None) -> int:
             out = client.helper(_load_json_arg(args.payload))
         elif args.command == "vision":
             out = client.vision(args.image, args.prompt, max_tokens=args.max_tokens, model=args.model,
-                                timeout=args.timeout)
+                                timeout=args.timeout, max_width=args.max_width, preserve=args.preserve)
         else:
             parsed = _load_json_arg(args.payload)
             steps = parsed if isinstance(parsed, list) else parsed.get("steps")

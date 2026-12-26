@@ -69,10 +69,15 @@ test('scripts/dsd_bridge.py posts helper/sequence with bearer auth from discover
     assert.strictEqual(vision.status, 0, vision.stderr || vision.stdout);
     assert.strictEqual(JSON.parse(vision.stdout).result.ok, true);
 
-    assert.strictEqual(seen.length, 3);
+    const visionPreserve = await runPython([SCRIPT, '--discovery', discovery, 'vision', '--image', 'frame.png', '--prompt', 'read cards', '--max-width', '640', '--preserve']);
+    assert.strictEqual(visionPreserve.status, 0, visionPreserve.stderr || visionPreserve.stdout);
+    assert.strictEqual(JSON.parse(visionPreserve.stdout).result.ok, true);
+
+    assert.strictEqual(seen.length, 4);
     assert.strictEqual(seen[2].url, '/v1/vision');
     assert.strictEqual(seen[2].auth, `Bearer ${TOKEN}`);
     assert.deepStrictEqual(seen[2].body, { path: 'frame.png', prompt: 'read cards', max_tokens: 200 });
+    assert.deepStrictEqual(seen[3].body, { path: 'frame.png', prompt: 'read cards', max_width: 640, preserve: true });
     assert.strictEqual(seen[0].method, 'POST');
     assert.strictEqual(seen[0].url, '/v1/helper');
     assert.strictEqual(seen[0].auth, `Bearer ${TOKEN}`);
