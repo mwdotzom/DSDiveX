@@ -40,6 +40,21 @@ test('helper protocol: interleaved requests all resolve with matching ids', { sk
   } finally { h.stop(); }
 });
 
+test('helper front command is a fast foreground snapshot', { skip }, async () => {
+  const h = makeHelper();
+  try {
+    await h.front(); // warm the helper process (spawn cost is not the command cost)
+    const t0 = Date.now();
+    const r = await h.front();
+    const ms = Date.now() - t0;
+    assert.strictEqual(r.ok, true);
+    assert.ok(r.front && typeof r.front.name === 'string' && r.front.name.length > 0, 'front process missing');
+    assert.ok(Number.isInteger(r.front.pid) && r.front.pid > 0, 'front pid missing');
+    assert.ok(typeof r.hwnd === 'number', 'foreground hwnd missing');
+    assert.ok(ms < 150, 'front should stay fast (no enumeration), took ' + ms + 'ms');
+  } finally { h.stop(); }
+});
+
 test('helper watcher frame sampling is lazy and only runs for wait receipts', { skip }, async () => {
   const h = makeHelper();
   try {
@@ -60,7 +75,7 @@ test('helper capabilities and info expose implemented families on Windows', { sk
     const caps = await h.capabilities();
     assert.strictEqual(caps.ok, true);
     assert.strictEqual(caps.platform, 'windows');
-    for (const c of ['capture', 'input', 'type', 'key', 'windows', 'apps', 'quickstate', 'perms', 'axtree', 'axact', 'sequence']) {
+    for (const c of ['capture', 'input', 'type', 'key', 'windows', 'apps', 'quickstate', 'front', 'perms', 'axtree', 'axact', 'sequence']) {
       assert.ok(caps.capabilities.includes(c), 'missing capability ' + c);
     }
     for (const missing of ['search', 'panel', 'tile', 'arrange']) {

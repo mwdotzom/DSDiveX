@@ -148,6 +148,38 @@ internal static class Win
         return Native.GetForegroundWindow() == hwnd;
     }
 
+    private static string WindowTitle(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return "";
+        try
+        {
+            int len = Native.GetWindowTextLengthW(hwnd);
+            if (len <= 0) return "";
+            var sb = new StringBuilder(len + 2);
+            Native.GetWindowTextW(hwnd, sb, sb.Capacity);
+            return Util.Short(sb.ToString(), 80);
+        }
+        catch { return ""; }
+    }
+
+    // Fast foreground snapshot: no window/process enumeration, just GetForegroundWindow
+    // + the cached process name. Used by callers that used to poll quickstate (~160 ms)
+    // after every win focus just to check which app is in front.
+    public static Dictionary<string, object> Front()
+    {
+        var fg = Native.GetForegroundWindow();
+        int fgPid = fg == IntPtr.Zero ? 0 : PidOf(fg);
+        string name = ProcessName(fgPid);
+        return new Dictionary<string, object>
+        {
+            ["ok"] = true,
+            ["front"] = new Dictionary<string, object> { ["pid"] = fgPid, ["name"] = name, ["bundle"] = name },
+            ["hwnd"] = fg.ToInt64(),
+            ["title"] = WindowTitle(fg),
+            ["ts_ms"] = J.NowMs(),
+        };
+    }
+
     public static Dictionary<string, object> QuickState()
     {
         var parent = ParentPid();
@@ -357,7 +389,11 @@ internal static class Win
             case "activate":
                 {
                     bool active = Activate(target.Hwnd);
-                    return new Dictionary<string, object> { ["ok"] = true, ["wid"] = widOut, ["active"] = active };
+                    return new Dictionary<string, object>
+                    {
+                        ["ok"] = true, ["wid"] = widOut, ["active"] = active,
+                        ["front"] = Front()["front"],
+                    };
                 }
             case "move":
                 {

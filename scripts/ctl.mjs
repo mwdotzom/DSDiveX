@@ -37,12 +37,16 @@ export const USAGE = `CALLING-SIDE PRESCRIPTIONS (mandatory — full version: AG
      provider key (on this checkout: the same key as Pi/cc-switch, read programmatically from
      ~/.pi/agent/models.json providers.fireworks). Never print, paste, or commit the key.
   2. Drive the already-running app through this CLI or the loopback bridge; do not spawn
-     helper.exe per click. Use ctl helper / ctl sequence (or POST /v1/helper) and batch
-     repeated actions into @macro.json files.
+     helper.exe per click. Python callers should import BridgeClient from scripts/dsd_bridge.py
+     (direct loopback HTTP: ~4 ms status vs ~185 ms per node ctl spawn) or POST /v1/helper;
+     use ctl helper / ctl sequence for one-off shell calls and @macro.json batches. Use
+     {"cmd":"front"} (~1 ms) or the front field from win focus instead of quickstate (~250 ms).
   3. For real desktop tasks prefer DSDiveX's own loop: ctl start "goal" --wait --timeout 600 --json.
      Use Pi turns for planning, diagnostics, and exceptions, not one turn per click.
   4. Mechanical steps: low/off thinking, short sessions, batched actions per tool call,
-     log/pixel checks instead of a separate vision call per click.
+     log/pixel checks instead of a separate vision call per click. Batch a whole module/phase
+     into one script/tool call: T43 measured 45/45 Pi turns at thinking high = 362 s of 728 s
+     spent in the caller model, vs 22 s in DSDiveX diagnose/select actions.
   5. No fixed sleeps: use per-step wait receipts, foreground checks, or log/state waits.
   6. Inspect JSON result fields (completed, state, result, finalMessage, error, step/maxSteps,
      logPath); start --wait exit 0 only means the run returned to idle.

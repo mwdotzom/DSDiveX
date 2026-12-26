@@ -16,6 +16,7 @@ const { buildHotwords, HOTWORD_LIMIT } = require('./lib/hotwords');
 const { Agent, DEFAULT_TASK_PROMPT } = require('./lib/agent');
 const { OperatorControl } = require('./lib/operator-control');
 const { createControlBridge } = require('./lib/control-bridge');
+const { createVisionHandler } = require('./lib/vision');
 const { evaluateVoiceGate, normalizeGate } = require('./lib/voice-gate');
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -879,6 +880,7 @@ app.whenReady().then(async () => {
     controlBridge = createControlBridge({
       control: operator,
       helper,
+      vision: createVisionHandler({ getConfig: () => cfg }),
       discoveryPath,
       port: Number(cfg.controlPort) || 0,
       log: (m) => console.log('[control] ' + m),

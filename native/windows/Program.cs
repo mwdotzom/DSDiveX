@@ -34,6 +34,7 @@ internal static class Program
         ("info", true, "", "frontmost/window/cursor/screens/scale/capabilities"),
         ("sysinfo", true, "", "installed/running/windows snapshot"),
         ("quickstate", true, "", "lightweight front/running/windows snapshot"),
+        ("front", true, "", "fast foreground process/title snapshot (no enumeration)"),
         ("status", true, "", "watcher sequence counters"),
         ("sequence", true, "ordered helper steps in one request (focus/click/wait/capture)", ""),
         ("perms", true, "", "screen/mic/elevation status"),
@@ -45,7 +46,7 @@ internal static class Program
 
     private static Dictionary<string, object> CapabilitiesProbe()
     {
-        var caps = new List<string> { "capture", "input", "type", "key", "axtree", "axact", "windows", "apps", "quickstate", "perms", "sequence" };
+        var caps = new List<string> { "capture", "input", "type", "key", "axtree", "axact", "windows", "apps", "quickstate", "front", "perms", "sequence" };
         var tools = new List<object>();
         foreach (var t in ToolCatalog)
             tools.Add(new Dictionary<string, object> { ["name"] = t.name, ["available"] = t.available, ["inject"] = t.inject, ["observe"] = t.observe });
@@ -80,7 +81,7 @@ internal static class Program
     private static readonly HashSet<string> SequenceStepCmds = new(StringComparer.Ordinal)
     {
         "click", "drag", "scroll", "type", "key", "win", "open_app", "dock", "info", "sysinfo",
-        "quickstate", "status", "perms", "capture", "axtree", "axact", "activate", "affinity", "sleep",
+        "quickstate", "front", "status", "perms", "capture", "axtree", "axact", "activate", "affinity", "sleep",
     };
 
     private static int SleepMs(JsonElement step)
@@ -182,6 +183,7 @@ internal static class Program
             case "info": return Win.Info(obj);
             case "sysinfo": return Win.SysInfo();
             case "quickstate": return Win.QuickState();
+            case "front": return Win.Front();
             case "status": return Watcher.Status();
             case "sequence": return Sequence(obj);
             case "perms": return PermStatus();

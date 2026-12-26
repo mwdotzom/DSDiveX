@@ -4,11 +4,13 @@
 > Full version: [`AGENTS.md`](../AGENTS.md) and `SOP.md`; `node scripts/ctl.mjs --help` prints the same rules.
 > - **No DeepSeek official key required**: this checkout uses the configured OpenAI-compatible provider key (on this machine the Pi/cc-switch `providers.fireworks` key; `baseUrl` `https://api.fireworks.ai/inference/v1`; model `accounts/fireworks/routers/deepseek-v4p1-flash-1214-flex`). Never print/log/commit the key; check `ctl status --json` for `hasApiKey:true`.
 > - **Persistent app path**: one running app, `ctl helper`/`ctl sequence`/`/v1/helper`, `@macro.json` batches, wait receipts instead of fixed sleeps; prefer `ctl start --wait` for real tasks and inspect JSON `completed`/`state`/`result` (exit 0 only means idle).
-> - **Caller discipline**: low/off thinking for mechanical steps, batched calls, log/pixel checks instead of per-click vision; voice is wake-word gated (`Ctrl+Alt+V` mic, `Ctrl+Alt+M` arm, `Ctrl+Alt+Esc` stop); provider keys do not cover DeepSeek cloud ASR (`/v1/tools/asr`), keep local `sensevoice`.
+> - **Caller discipline**: low/off thinking for mechanical steps, batched calls, log/pixel checks instead of per-click vision; batch a whole module/phase per tool call and watch the pane's thinking level (T43 measured 45/45 turns at `high`: 362 s of 728 s in the model). Python callers use `scripts/dsd_bridge.py` (`BridgeClient`), not one `node scripts/ctl.mjs helper` spawn per click (~185 ms each vs ~4 ms direct `status`); use `front` (~1 ms) / `win focus`'s `front` field instead of polling `quickstate` (~250 ms); voice is wake-word gated (`Ctrl+Alt+V` mic, `Ctrl+Alt+M` arm, `Ctrl+Alt+Esc` stop); provider keys do not cover DeepSeek cloud ASR (`/v1/tools/asr`), keep local `sensevoice`.
 
 Phase 2 makes DSDiveX controllable without voice from both the Electron UI and a script/LLM harness. All entry points share one run owner (`lib/operator-control.js`), one run state, and one busy guard. Voice remains optional and is off by default on Windows.
 
-## Shared run semantics
+## Thinking ownership
+
+DSDiveX's vanilla GUI/voice run has no local reasoning model. A run calls the configured remote OpenAI-compatible model twice per step pattern: once for the initial plan (`lib/agent.js` `plan`), then once per screenshot step with the image attached (`executionStep` → `streamRound`). On this machine that is the configured Fireworks endpoint/model (`accounts/fireworks/routers/deepseek-v4p1-flash-1214-flex`), using the same provider key as Pi/cc-switch; local voice SenseVoice only transcribes speech. External Pi workers are the alternative orchestrator: they think outside DSDiveX and use the control bridge/helper for fast actions, keeping DSDiveX out of the per-step model loop.
 
 - **Start**: an explicit goal is required. The operator bar sends its goal field; the harness sends `{"goal":"..."}`; `run:start` in Settings and `DSD_AUTOSTART` fall back to the configured `taskPrompt`. Empty goals are rejected (`empty_goal`).
 - **Clean reset**: every new run clears the previous history, user messages, interjections, action history, screenshots, goal override, status and run-log path before applying the new goal. Previous runs cannot leak into a new one.
@@ -39,12 +41,15 @@ Phase 2 makes DSDiveX controllable without voice from both the Electron UI and a
   - `POST /v1/start` `{"goal":"..."}` → `200` started; `400` empty/invalid goal; `409` busy/active; `500` other failure.
   - `POST /v1/interject` `{"text":"..."}` → `200` accepted; `400` empty text; `409` not running.
   - `POST /v1/stop` `{}` → `200` idempotent stop.
-  - `POST /v1/helper` `<helper command JSON>` → forwards to the app's already-running native helper (`200` with the helper response, including helper-level `{ok:false,...}`). Caller-supplied `id` is stripped and the bridge assigns the request id. Allowlisted commands: `click`, `drag`, `scroll`, `type`, `key`, `win`, `open_app`, `dock`, `info`, `sysinfo`, `quickstate`, `status`, `perms`, `capture`, `axtree`, `axact`, `activate`, `affinity`, `sequence`. Unknown/unsafe commands return `400 {ok:false,error:"unsupported_helper_command"}`; missing body/cmd returns `400 bad_request`; no helper attached returns `503 {ok:false,error:"helper_unavailable"}`; a helper send failure returns `502 {ok:false,error:"helper_error",message}`.
+  - `POST /v1/helper` `<helper command JSON>` → forwards to the app's already-running native helper (`200` with the helper response, including helper-level `{ok:false,...}`). Caller-supplied `id` is stripped and the bridge assigns the request id. Allowlisted commands: `click`, `drag`, `scroll`, `type`, `key`, `win`, `open_app`, `dock`, `info`, `sysinfo`, `quickstate`, `front`, `status`, `perms`, `capture`, `axtree`, `axact`, `activate`, `affinity`, `sequence`. Unknown/unsafe commands return `400 {ok:false,error:"unsupported_helper_command"}`; missing body/cmd returns `400 bad_request`; no helper attached returns `503 {ok:false,error:"helper_unavailable"}`; a helper send failure returns `502 {ok:false,error:"helper_error",message}`.
+  - `POST /v1/vision` `{"path":"C:/path/frame.png","prompt":"...","max_tokens":512}` → one direct provider vision request using the app's configured provider key/model (same `thinking:disabled`, `detail:original` contract as the Agent). Returns `{ok:true,text,model,usage,image_mime,image_bytes,ttft_ms,latency_ms}`; missing path/prompt/key maps to `400`, missing file `404`, provider failure `502`. Callers use `BridgeClient.vision(image, prompt)` instead of spawning a fresh `pi --no-session ... @image` per image read. Model-reported pixel coordinates can be scaled (observed ~1024-wide space on a 1920×1080 frame), so use deterministic pixel edge checks for click coordinates when exact x/y matters.
   - Unknown route `404`, wrong method `405`, malformed/oversized body `400`/`413`; all responses are JSON with `Cache-Control: no-store`.
 
 ### Persistent helper + `sequence`
 
-External workers no longer need to spawn `native/helper.exe` per click. Keep one DSDiveX app running and POST helper commands through `/v1/helper` (or `scripts/ctl.mjs helper`). The app's existing helper process handles the request, so per-click Node/helper startup and duplicate focus calls disappear.
+External workers no longer need to spawn `native/helper.exe` per click. Keep one DSDiveX app running and POST helper commands through `/v1/helper`, or import `BridgeClient` from `scripts/dsd_bridge.py` (zero-dependency Python client: `client.helper(payload)`, `client.sequence(steps)`, `client.front()`, `client.status()`; resolves `DSD_CONTROL_FILE` or the platform default discovery file). `scripts/ctl.mjs helper` remains for one-off shell calls, but spawning it per micro-action costs ~185 ms of Node startup each; a Python process reusing one client measured ~4 ms per `status`, ~140 ms per warm fast capture, and ~172 ms for a `win focus`+`quickstate` sequence.
+
+The helper also exposes `front` (~0.4–1.2 ms): `{"cmd":"front"}` returns `{ok, front:{pid,name,bundle}, hwnd, title, ts_ms}` without enumerating windows or processes. `win` `focus`/`activate` now returns both `active` and the measured `front` object, so callers can verify foreground in the same call and skip the ~250 ms `quickstate` poll.
 
 `sequence` runs ordered helper steps in one request:
 
@@ -81,6 +86,18 @@ node scripts/ctl.mjs sequence '[{"cmd":"win","action":"focus","owner_contains":"
 node scripts/ctl.mjs sequence @macro.json --json
 ```
 
+```python
+# Python caller: one imported client, no Node spawn per action
+import sys
+sys.path.insert(0, r"E:/02_Tools/DSDiveX/scripts")
+from dsd_bridge import BridgeClient
+b = BridgeClient()
+b.helper({"cmd": "front"})                       # ~1 ms foreground check
+b.helper({"cmd": "win", "action": "focus", "app": "wotblitz"})
+b.helper({"cmd": "click", "x": 655, "y": 973})
+b.sequence([{"cmd": "front"}, {"cmd": "capture", "fast": True}])
+```
+
 - `helper` takes one JSON object with a `cmd`; `sequence` takes a JSON step array or a `{"steps":[...]}` object. Use `-` to read JSON from stdin or `@path` to read a file (a deterministic macro file).
 - `--timeout` is in **seconds** (default 600; `helper`/`sequence` default 60).
 - `wait` polls `GET /v1/status` every 300 ms until active is false. Exit codes while waiting: `0` completed/done, `1` error/failed, `2` stopped or timeout. CLI usage/connection/auth failures exit non-zero with an actionable message.
@@ -113,6 +130,8 @@ Verified against the running Electron app and built helper:
 - **Voice opt-in default**: config stayed `voiceEnabled:false` and no `voice_worker` Python process was spawned.
 - **Tray icon asset**: `build/DSDiveX.ico` is a valid 4-image PNG ICO (16/32/128/256 px, 32-bit); tray candidate and wiring tests pass.
 - **UI Automation**: live Notepad/Calculator/WinForms results are recorded in `docs/windows-helper.md`; helper UIA tests pass.
+- **Caller-latency diagnosis (2026-12-26)**: the 3-module WOTB batch5 operator pane ran 728 s total; 45/45 assistant turns used Pi thinking `high` and spent 362 s in the model (median 6.9 s/turn, max 32 s), tool execution was 374 s, while DSDiveX `diagnose`+`select` were 21.6 s total and all vision calls 39 s (preflight check 118 s, apply 138 s, ready 30 s were package/game work). DSDiveX-side fixes: helper `front` (0.4–1.2 ms vs `quickstate` 246–264 ms), `win focus` returning `front`+`active`, and `scripts/dsd_bridge.py` (4.1 ms `status` vs 187 ms Node CLI spawn; 140 ms fast capture vs 345 ms; 172 ms focus+quickstate sequence vs 570 ms). The remaining dominant cost is caller-side: worker Pi panes must run low/off thinking and batch a whole module/phase per tool call. The WOTB caller pilot `E:/WOTB_Mods/mending/scripts/batch_smoke.py` was migrated to `dsd_bridge.BridgeClient` with CLI fallback and to `win focus`'s `front` field with quickstate fallback; its 16 unit tests pass and live `ctl_helper({'cmd':'front'})` measures 5.2 ms median. Live no-op probe (2026-12-26): `/v1/start` returned in 130 ms, while the rainbow glow ("yellow margin") was visible from 0.43 s to run end at 24.9 s because it tracks Agent status `planning`/`running`; run log timing was plan 6.9 s + step request 10.8 s (ttft 10.79 s, 5561 prompt tokens) + cold WGC capture 5.3 s after idle (warm ~0.4 s) = 24.8 s. The glow's duration is DSDiveX's own remote model/capture run, not the Pi→bridge call; direct helper actions from `batch_smoke.py` do not trigger it.
+- **Vision route live smoke (2026-12-26)**: with the app running and `DSD_NO_VOICE=1`, `POST /v1/vision` via the Node bridge returned one provider call in 6.6–7.1 s (TTFT 3.1–5.9 s, model `accounts/fireworks/routers/deepseek-v4p1-flash-1214-flex`) on the batch6 `diagnostic-filter.png`; provider pixel x is ~1024-wide (345 for true 625), so callers scale x by `image_width / 1024`. WOTB `mending/scripts/vision_cards.py --backend auto` used the live bridge in 5.6 s and matched ST-I at x=624 vs true 625; fallback to the Pi subprocess remains when the route is unavailable. `npm test` green at 110/110; WOTB vision/batch tests 24/24.
 - **Persistent helper + sequence live smoke (2026-12-25)**: with the app running and `DSD_NO_VOICE=1`, unauthenticated `POST /v1/helper` returned `401 unauthorized`; `{"cmd":"quit"}` returned `400 unsupported_helper_command`; `ctl helper '{"cmd":"capture","fast":true}' --json` returned 1920×1080 JPEG (~287 KB) without `app_snapshot`, wall time 952 ms first call then 379–407 ms warm (native `total_ms` 672 first then 125–141 ms). A fresh Node+`helper.exe` spawn per fast capture took 1513–1555 ms wall (native `total_ms` 750–782 ms). `ctl sequence '[win list+wait, sleep 5, capture fast, status]'` returned ordered results with `step_ms` [860,15,125,0] cold then [141,15,125,0]/[296,16,109,0] warm (wall 1303/558/711 ms). Fail-fast on missing focus window returned exit 1 with `{ok:false,error:"step_failed",failed_index:0}`. `npm test` is green at 100/100.
 
 Test-host note: a fullscreen game (`TyrClient-Win64-Shipping`) continuously reclaimed foreground on this machine, so bar input was delivered immediately after focus and tray-menu mouse clicks were not automated. The hotkey/window/control path itself worked.
@@ -128,13 +147,14 @@ Not verified in this pass (remaining gaps): tray-menu live clicks, live voice-tr
 | `lib/operator-control.js` | shared run owner, clean reset, busy guard, interject, stop, status |
 | `lib/control-bridge.js` | loopback HTTP bridge, bearer auth, discovery file |
 | `scripts/ctl.mjs` | CLI harness |
+| `scripts/dsd_bridge.py` | zero-dependency Python bridge client (`BridgeClient`: helper/sequence/front/status; avoids per-call Node spawn) |
 | `src/operator.html` | operator bar renderer |
 | `main.js`, `preload.js` | window, hotkeys, tray, IPC, bridge/voice wiring |
 | `src/settings.html` | Windows voice opt-in checkbox |
 | `build/DSDiveX.ico` | Windows tray icon |
 | `native/windows/Ax.cs` | Windows UIA `axtree`/`axact` |
 | `lib/platform.js`, `lib/agent.js` | capability-gated UIA prompt/context |
-| `tests/operator-control.test.js`, `tests/control-bridge.test.js`, `tests/ctl.test.js`, `tests/operator-ui.test.js`, `tests/operator-integration.test.js`, `tests/agent-uia.test.js`, `tests/uia.test.js`, `tests/helper.test.js` | Phase 2 + persistent helper/sequence tests |
+| `tests/operator-control.test.js`, `tests/control-bridge.test.js`, `tests/ctl.test.js`, `tests/operator-ui.test.js`, `tests/operator-integration.test.js`, `tests/agent-uia.test.js`, `tests/uia.test.js`, `tests/helper.test.js`, `tests/bridge-client.test.js` | Phase 2 + persistent helper/sequence/bridge-client tests |
 
 ## Known limits
 

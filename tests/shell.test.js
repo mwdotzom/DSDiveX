@@ -119,6 +119,12 @@ test('calling-side prescriptions are visible to agents and harness callers', () 
   assert.ok(agents.includes('CALLING-SIDE PRESCRIPTIONS'));
   assert.ok(agents.includes('Never ask the user for a DeepSeek official key'));
   assert.ok(agents.includes('ctl helper') && agents.includes('ctl sequence'));
+  assert.ok(agents.includes('scripts/dsd_bridge.py') && agents.includes('BridgeClient'));
+  assert.ok(agents.includes('"cmd":"front"') && agents.includes('quickstate'));
+  assert.ok(agents.includes('thinking level') && agents.includes('Batch a whole module'));
+  assert.ok(read('SOP.md').includes('dsd_bridge.py') && read('SOP.md').includes('front'));
+  assert.ok(read('docs/operator-control.md').includes('`front`'));
+  assert.ok(read('docs/windows-helper.md').includes('`front`'));
   for (const rel of ['SOP.md', 'docs/operator-control.md', 'README.md', 'README.en.md']) {
     const text = read(rel);
     assert.ok(text.includes('CALLING-SIDE PRESCRIPTIONS') || text.includes('AGENTS.md'), rel + ' should point callers to the prescriptions');

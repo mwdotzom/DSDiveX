@@ -573,6 +573,56 @@ test('helper route reports 503 when no helper is attached', async () => {
   }
 });
 
+test('vision route requires auth, forwards one request, and maps errors', async () => {
+  const { dir, file } = makeTempDiscovery();
+  const { control } = makeControl();
+  const visionCalls = [];
+  const vision = async (body) => {
+    visionCalls.push(body);
+    if (body.mode === 'missing') return { ok: false, code: 'missing_api_key', error: 'no key' };
+    if (body.mode === 'boom') throw new Error('vision exploded');
+    return { ok: true, text: '{"cards":[]}', model: 'm', latency_ms: 12 };
+  };
+  const bridge = createControlBridge({ control, vision, port: 0, discoveryPath: file });
+  try {
+    const started = await bridge.start();
+    const missingAuth = await request(started.url, '/v1/vision', { method: 'POST', body: { path: 'x.png', prompt: 'p' } });
+    assert.strictEqual(missingAuth.status, 401);
+    const getVision = await request(started.url, '/v1/vision', { token: bridge.token });
+    assert.strictEqual(getVision.status, 405);
+    const ok = await request(started.url, '/v1/vision', { method: 'POST', token: bridge.token, body: { path: 'x.png', prompt: 'read' } });
+    assert.strictEqual(ok.status, 200);
+    assert.deepStrictEqual(await ok.json(), { ok: true, text: '{"cards":[]}', model: 'm', latency_ms: 12 });
+    assert.deepStrictEqual(visionCalls[0], { path: 'x.png', prompt: 'read' });
+    const missing = await request(started.url, '/v1/vision', { method: 'POST', token: bridge.token, body: { mode: 'missing' } });
+    assert.strictEqual(missing.status, 400);
+    assert.strictEqual((await missing.json()).error, 'no key');
+    const boom = await request(started.url, '/v1/vision', { method: 'POST', token: bridge.token, body: { mode: 'boom' } });
+    assert.strictEqual(boom.status, 502);
+    const boomBody = await boom.json();
+    assert.strictEqual(boomBody.error, 'vision_error');
+    assert.match(boomBody.message, /vision exploded/);
+  } finally {
+    await bridge.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('vision route reports 503 when no vision handler is attached', async () => {
+  const { dir, file } = makeTempDiscovery();
+  const { control } = makeControl();
+  const bridge = createControlBridge({ control, port: 0, discoveryPath: file });
+  try {
+    const started = await bridge.start();
+    const res = await request(started.url, '/v1/vision', { method: 'POST', token: bridge.token, body: { path: 'x.png', prompt: 'p' } });
+    assert.strictEqual(res.status, 503);
+    assert.deepStrictEqual(await res.json(), { ok: false, error: 'vision_unavailable' });
+  } finally {
+    await bridge.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('rejects any non-loopback host and missing control', () => {
   const { control } = makeControl();
   assert.throws(() => createControlBridge({ control, host: '0.0.0.0' }), /loopback/);
